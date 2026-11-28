@@ -111,7 +111,10 @@ class KeyEvent:
         (``"enter"``, ``"tab"``, ``"escape"``, ``"backspace"``, ``"up"``,
         ``"down"``, ``"right"``, ``"left"``, ``"home"``, ``"end"``,
         ``"page_up"``, ``"page_down"``, ``"insert"``, ``"delete"``,
-        ``"f1"`` through ``"f12"``).
+        ``"f1"`` through ``"f12"``, and keypad ``"kp_0"`` through ``"kp_9"``,
+        ``"kp_decimal"``, ``"kp_divide"``, ``"kp_multiply"``,
+        ``"kp_subtract"``, ``"kp_add"``, ``"kp_enter"``, ``"kp_equal"``,
+        ``"kp_separator"``).
     modifiers : KeyMod
         Active modifier bitmask.
     action : KeyAction
@@ -623,7 +626,7 @@ def _encode_key(
     # Keypad keys (DECNKM ?66 / ESC = / ESC >)
     if k_low in _KEYPAD_MAP:
         num_txt, ss3_fin, kp_cp = _KEYPAD_MAP[k_low]
-        if report_all or disambig:
+        if report_all or disambig or bool(ev_suffix):
             if mod_param == 1 and not ev_suffix:
                 return f"\x1b[{kp_cp}u".encode("ascii")
             return f"\x1b[{kp_cp};{mod_param}{ev_suffix}u".encode("ascii")
@@ -637,22 +640,26 @@ def _encode_key(
     # Named C0 keys (escape, enter, tab, backspace)
     if k_low in _KITTY_SPECIAL_CP:
         cp = _KITTY_SPECIAL_CP[k_low]
-        if report_all or (
-            disambig
-            and (
-                k_low in ("escape", "esc")
-                or event.modifiers != KeyMod.NONE
-                or ev_suffix
+        if (
+            event.action == KeyAction.RELEASE
+            and not report_all
+            and k_low not in ("escape", "esc")
+            and event.modifiers == KeyMod.NONE
+        ):
+            return b""
+        if (
+            report_all
+            or bool(ev_suffix)
+            or (
+                disambig
+                and (k_low in ("escape", "esc") or event.modifiers != KeyMod.NONE)
             )
         ):
             if mod_param == 1 and not ev_suffix:
                 return f"\x1b[{cp}u".encode("ascii")
             return f"\x1b[{cp};{mod_param}{ev_suffix}u".encode("ascii")
-        legacy_cp = (
-            (0x08 if modes.is_set(Mode.BACKARROW_IS_BS) else 0x7F)
-            if k_low == "backspace"
-            else cp
-        )
+        decbkm = modes.is_set(Mode.BACKARROW_IS_BS)
+        legacy_cp = (0x08 if decbkm else 0x7F) if k_low == "backspace" else cp
         if (
             use_xtmod
             and event.modifiers != KeyMod.NONE
@@ -661,12 +668,15 @@ def _encode_key(
                 or not (
                     (k_low == "tab" and event.modifiers == KeyMod.SHIFT)
                     or event.modifiers == KeyMod.ALT
+                    or (k_low == "backspace" and bool(event.modifiers & KeyMod.CTRL))
                 )
             )
         ):
             return f"\x1b[27;{mod_param};{legacy_cp}~".encode("ascii")
         if k_low == "tab" and (event.modifiers & KeyMod.SHIFT):
             return b"\x1b[Z"
+        if k_low == "backspace" and (event.modifiers & KeyMod.CTRL):
+            legacy_cp = 0x7F if decbkm else 0x08
         raw = bytes([legacy_cp])
         return (b"\x1b" + raw) if (event.modifiers & KeyMod.ALT) else raw
 
@@ -675,9 +685,10 @@ def _encode_key(
         raise ValueError(msg)
 
     cp = ord(k)
-    if report_all or (
-        disambig
-        and ((event.modifiers & ~KeyMod.SHIFT) != KeyMod.NONE or bool(ev_suffix))
+    if (
+        report_all
+        or bool(ev_suffix)
+        or (disambig and (event.modifiers & ~KeyMod.SHIFT) != KeyMod.NONE)
     ):
         base_cp = ord(k.lower()) if "A" <= k <= "Z" else cp
         mods = event.modifiers | (KeyMod.SHIFT if "A" <= k <= "Z" else KeyMod.NONE)

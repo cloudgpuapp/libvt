@@ -247,10 +247,26 @@ def test_xtsave_xtrestore_decarm_8_decnkm_66_decbkm_67_and_mouse_tracker() -> No
     assert term.modes.is_set(libvt.Mode.APPLICATION_KEYPAD) is False
     assert term.encode(KeyEvent(key="kp_5")) == b"5"
 
-    # ?67 (BACKARROW_IS_BS): ?67l -> 0x7f, ?67h -> 0x08 (Kitty CSI u stays 127u).
+    # Under >2u (REPORT_EVENT_TYPES alone), keypad & char RELEASE emit CSI u,
+    # while unmodified Enter/Tab/Backspace suppress RELEASE unless >8u is set.
+    term.feed(b"\x1b[>2u")
+    assert (
+        term.encode(KeyEvent(key="kp_5", action=KeyAction.RELEASE))
+        == b"\x1b[57404;1:3u"
+    )
+    assert term.encode(KeyEvent(key="a", action=KeyAction.RELEASE)) == b"\x1b[97;1:3u"
+    assert term.encode(KeyEvent(key="enter", action=KeyAction.RELEASE)) == b""
+    assert (
+        term.encode(KeyEvent(key="escape", action=KeyAction.RELEASE)) == b"\x1b[27;1:3u"
+    )
+    term.feed(b"\x1b[<1u")
+
+    # ?67 (BACKARROW_IS_BS): ?67l -> 0x7f (Ctrl -> 0x08), ?67h -> 0x08 (Ctrl -> 0x7f).
     assert term.encode(KeyEvent.parse("backspace")) == b"\x7f"
+    assert term.encode(KeyEvent.parse("ctrl+backspace")) == b"\x08"
     term.feed(b"\x1b[?67h")
     assert term.encode(KeyEvent.parse("backspace")) == b"\x08"
+    assert term.encode(KeyEvent.parse("ctrl+backspace")) == b"\x7f"
     assert term.encode(KeyEvent.parse("alt+backspace")) == b"\x1b\x08"
     term.feed(b"\x1b[>8u")
     assert term.encode(KeyEvent.parse("backspace")) == b"\x1b[127u"
