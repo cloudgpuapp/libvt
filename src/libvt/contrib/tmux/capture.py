@@ -531,7 +531,7 @@ class _CaptureRowSink:
     ('a   b',)
     """
 
-    __slots__ = ("_cols", "_scratch", "_tabstops")
+    __slots__ = ("_cols", "_scratch", "_tabstops", "saw_tab")
 
     def __init__(
         self,
@@ -543,6 +543,7 @@ class _CaptureRowSink:
         self._scratch = scratch
         self._cols = cols
         self._tabstops = tabstops
+        self.saw_tab: bool = False
 
     def on_print(self, text: str) -> None:
         """Write printable *text* onto the scratch row."""
@@ -551,6 +552,7 @@ class _CaptureRowSink:
     def on_execute(self, byte: int) -> None:
         """Expand ``HT`` (``0x09``) using active SGR spaces or apply ``SO``/``SI``."""
         if byte == 0x09:
+            self.saw_tab = True
             scr = self._scratch.screen
             eff_col = 0 if scr._pending_wrap else scr._cur_col
             mod_col = eff_col % self._cols if self._cols > 0 else eff_col
@@ -817,7 +819,7 @@ def _decode_capture_rows(
     profile: Profile,
     policy: Policy,
     limits: Limits,
-) -> tuple[list[_Row], list[TmuxLineFlags], bool]:
+) -> tuple[list[_Row], list[TmuxLineFlags], bool, bool]:
     """Decode captured SGR/text lines into grid ``_Row`` objects and line flags.
 
     Examples
@@ -825,7 +827,7 @@ def _decode_capture_rows(
     >>> from libvt.config import DEFAULT_LIMITS
     >>> from libvt.contrib.tmux.capture import _decode_capture_rows
     >>> from libvt.contrib.tmux.profile import TMUX_CAPTURE_POLICY, TMUX_PROFILE
-    >>> rows, flags, exact = _decode_capture_rows(
+    >>> rows, flags, exact, saw_tab = _decode_capture_rows(
     ...     ["- ok"],
     ...     cols=6,
     ...     tabstops=(),
@@ -835,8 +837,8 @@ def _decode_capture_rows(
     ...     policy=TMUX_CAPTURE_POLICY,
     ...     limits=DEFAULT_LIMITS,
     ... )
-    >>> len(rows), exact
-    (1, True)
+    >>> len(rows), exact, saw_tab
+    (1, True, False)
     """
     flags_list: list[TmuxLineFlags] = []
     bodies: list[str] = []
@@ -915,7 +917,7 @@ def _decode_capture_rows(
         trim_trailing=trim_trailing,
         inferred_spacers=inferred_spacers,
     )
-    return decoded_rows, flags_list, exact_wraps
+    return decoded_rows, flags_list, exact_wraps, sink.saw_tab
 
 
 def _install_rows_into_screen(
@@ -991,7 +993,7 @@ def _populate_screen_from_lines(
     profile: Profile,
     policy: Policy,
     limits: Limits,
-) -> tuple[tuple[TmuxLineFlags, ...], bool, list[PromptZone]]:
+) -> tuple[tuple[TmuxLineFlags, ...], bool, list[PromptZone], bool]:
     """Decode *raw_lines* and install history, viewport, and prompt zones on *target*.
 
     Examples
@@ -1001,7 +1003,7 @@ def _populate_screen_from_lines(
     >>> from libvt.contrib.tmux.profile import TMUX_CAPTURE_POLICY, TMUX_PROFILE
     >>> from libvt.screen import Screen
     >>> scr = Screen(rows=2, cols=6, scrollback=4)
-    >>> flags, exact, zones = _populate_screen_from_lines(
+    >>> flags, exact, zones, saw_tab = _populate_screen_from_lines(
     ...     scr,
     ...     ["- hi"],
     ...     rows=2,
@@ -1013,10 +1015,10 @@ def _populate_screen_from_lines(
     ...     policy=TMUX_CAPTURE_POLICY,
     ...     limits=DEFAULT_LIMITS,
     ... )
-    >>> exact, zones
-    (True, [])
+    >>> exact, zones, saw_tab
+    (True, [], False)
     """
-    decoded_rows, flags_list, exact_wraps = _decode_capture_rows(
+    decoded_rows, flags_list, exact_wraps, saw_tab = _decode_capture_rows(
         raw_lines,
         cols=cols,
         tabstops=tabstops,
@@ -1035,7 +1037,7 @@ def _populate_screen_from_lines(
         rows=rows,
         cols=cols,
     )
-    return tuple(flags_list), exact_wraps, zones
+    return tuple(flags_list), exact_wraps, zones, saw_tab
 
 
 def decode_tmux_capture(
@@ -1188,8 +1190,9 @@ def decode_tmux_capture(
     ):
         stripped_trailing = meta.history_size + eff_rows - len(raw_lines)
         raw_lines.extend([""] * stripped_trailing)
+    saw_tabs = False
     if meta.alternate_on:
-        all_rows, all_flags, exact_wraps = _decode_capture_rows(
+        all_rows, all_flags, exact_wraps, saw_tabs = _decode_capture_rows(
             raw_lines,
             cols=eff_cols,
             tabstops=tabstops,
@@ -1217,7 +1220,7 @@ def decode_tmux_capture(
                 if saved_primary_trim_trailing is None
                 else saved_primary_trim_trailing
             )
-            saved_rows, saved_flags, saved_exact = _decode_capture_rows(
+            saved_rows, saved_flags, saved_exact, saved_tabs = _decode_capture_rows(
                 prim_lines,
                 cols=eff_cols,
                 tabstops=tabstops,
@@ -1229,6 +1232,7 @@ def decode_tmux_capture(
                 limits=limits,
             )
             exact_wraps = exact_wraps and saved_exact
+            saw_tabs = saw_tabs or saved_tabs
             if prim_hist_rows:
                 had_first_saved = bool(saved_rows)
                 if len(saved_rows) < eff_rows:
@@ -1312,7 +1316,7 @@ def decode_tmux_capture(
         )
         line_flags = tuple(alt_view_flags)
     else:
-        line_flags, exact_wraps, zones = _populate_screen_from_lines(
+        line_flags, exact_wraps, zones, saw_tabs = _populate_screen_from_lines(
             term.screens.primary,
             raw_lines,
             rows=eff_rows,
@@ -1391,7 +1395,10 @@ def decode_tmux_capture(
     else:
         term._committed_generation += 1
 
+    uncalibrated_tabs = saw_tabs and meta.pane_tabs is None
     unexposed = set(_BASE_UNEXPOSED_FIELDS)
+    if uncalibrated_tabs:
+        unexposed.add("pane_tabs")
     if not exact_wraps:
         unexposed.add("soft_wraps")
     if meta.alternate_on and saved_primary_capture is None:
@@ -1410,7 +1417,7 @@ def decode_tmux_capture(
         == (meta.cols, meta.rows, meta.alternate_on, meta.history_size)
     )
     completeness = CaptureCompleteness(
-        exact_cells=True,
+        exact_cells=not uncalibrated_tabs,
         exact_wraps=exact_wraps,
         exact_generation_bracket=exact_gen,
         unexposed_fields=frozenset(unexposed),

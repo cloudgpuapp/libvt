@@ -110,8 +110,17 @@ def test_capture_decoder_acs_tabs_joined_wraps_and_prompt_zones() -> None:
         joined_capture=["H0", "\tX"],
     )
     assert stripped_res.completeness.exact_wraps is True
+    assert stripped_res.completeness.exact_cells is False
+    assert "pane_tabs" in stripped_res.completeness.unexposed_fields
     assert [r.text for r in stripped_res.snapshot.history] == ["H0"]
     assert stripped_res.snapshot.lines == ("   X", "", "")
+
+    calibrated_res = decode_tmux_capture(
+        ["a\tb"],
+        metadata=TmuxPaneMetadata(cols=8, rows=1, pane_tabs=(4,)),
+    )
+    assert calibrated_res.completeness.exact_cells is True
+    assert "pane_tabs" not in calibrated_res.completeness.unexposed_fields
 
     pz_snap = decode_tmux_capture(
         ["P H0", "P H1", "- V0", "O V1", "- V2", "- V3", "- V4"],
