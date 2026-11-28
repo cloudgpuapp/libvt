@@ -63,6 +63,7 @@ async def test_async_terminal_stream_sync_coalescing_replies_and_timeout() -> No
     await stream.pump_once()
     stream.terminal.enqueue_reply(b"\x1b]52;c;aGk=\x07")
     stream.terminal.set_theme(scheme=libvt.ColorScheme.LIGHT)
+    await stream.drain()
     assert bytes(writer.buffer) == b"\x1b[1;7R\x1b]52;c;aGk=\x07\x1b[?997;2n"
     await stream.aclose()
     assert stream.terminal._on_reply_queued is None
@@ -429,3 +430,58 @@ async def test_async_session_bidirectional_nonblocking_paste_and_mouse_dedup() -
         b"\r",
     ]
     assert stalled.eof_marked is True
+
+    # Default write_high_water drains all queued frames + write_eof(), pre-loop
+    # writes start flushing on start(), idle _writer_loop clears _write_wakeup,
+    # and TLS NotImplementedError on idle write_eof() is suppressed cleanly.
+    class _AsyncDrainWriter:
+        def __init__(self) -> None:
+            self.frames: list[bytes] = []
+            self.eof_marked = False
+
+        def write(self, data: bytes, /) -> None:
+            self.frames.append(bytes(data))
+
+        async def drain(self) -> None:
+            await asyncio.sleep(0)
+
+        def write_eof(self) -> None:
+            self.eof_marked = True
+
+        def close(self) -> None:
+            pass
+
+        async def wait_closed(self) -> None:
+            await asyncio.sleep(0)
+
+    def_w = _AsyncDrainWriter()
+    async with AsyncTerminalStream(asyncio.StreamReader(), def_w) as def_stream:
+        def_stream.send("one\n")
+        def_stream.send("two\n")
+        def_stream.send("three\n")
+        def_stream.write_eof()
+        await def_stream.drain()
+    assert def_w.frames == [b"one\n", b"two\n", b"three\n"]
+    assert def_w.eof_marked is True
+
+    pre_r = asyncio.StreamReader()
+    pre_w = _AsyncDrainWriter()
+    pre_stream = AsyncTerminalStream(pre_r, pre_w)
+    pre_stream.send("pre1;")
+    pre_stream.send("pre2")
+    async with pre_stream:
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert pre_w.frames == [b"pre1;", b"pre2"]
+        assert pre_stream._write_wakeup.is_set() is False
+
+    class _TlsNoEofWriter(_AsyncDrainWriter):
+        def write_eof(self) -> None:
+            raise NotImplementedError
+
+    async with AsyncTerminalStream(
+        asyncio.StreamReader(),
+        _TlsNoEofWriter(),
+    ) as tls_stream:
+        tls_stream.write_eof()

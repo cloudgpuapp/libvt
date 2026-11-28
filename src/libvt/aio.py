@@ -215,7 +215,13 @@ class AsyncSession(t.Protocol):
         """Close the session and expire any active ``?2026`` hold."""
 
 
-_PEER_EOF_ERRNOS = (errno.EIO, errno.EPIPE, errno.ENXIO)
+_PEER_EOF_ERRNOS = (
+    errno.EIO,
+    errno.EPIPE,
+    errno.ENXIO,
+    errno.ECONNRESET,
+    errno.ECONNABORTED,
+)
 _COALESCE_SLAB = 16_384
 
 
@@ -548,8 +554,7 @@ class AsyncTerminalStream:
             self._write_queue.append(payload)
             self._write_buffered_bytes += len(payload)
 
-        if self._write_buffered_bytes > self.write_high_water:
-            self._drain_event.clear()
+        self._drain_event.clear()
         self._write_wakeup.set()
         self._ensure_writer_task()
 
@@ -601,8 +606,6 @@ class AsyncTerminalStream:
                     queued_sum = sum(len(x) for x in self._write_queue if x is not None)
                     self._write_buffered_bytes = queued_sum
                     self._writer_draining = False
-                    if self._write_buffered_bytes <= self.write_high_water:
-                        self._drain_event.set()
 
                 if self._write_queue and not self._closed:
                     item = self._write_queue.popleft()
@@ -638,6 +641,7 @@ class AsyncTerminalStream:
                 self._write_wakeup.clear()
                 if self._write_queue or self._writer_draining or self._closed:
                     continue
+                self._drain_event.set()
                 await self._write_wakeup.wait()
         finally:
             self._writer_draining = False
@@ -871,14 +875,16 @@ class AsyncTerminalStream:
         if not self._write_queue and not self._writer_draining:
             eof_fn = getattr(self.writer, "write_eof", None)
             if callable(eof_fn):
-                eof_fn()
+                with contextlib.suppress(OSError, RuntimeError, NotImplementedError):
+                    eof_fn()
             return
+        self._drain_event.clear()
         self._write_queue.append(None)
         self._write_wakeup.set()
         self._ensure_writer_task()
 
     async def drain(self) -> None:
-        """Pause while outbound buffered bytes exceed :attr:`write_high_water`.
+        """Flush queued outbound frames and await ``writer.drain()``.
 
         Always yields at least one event-loop turn (``await asyncio.sleep(0)``)
         and propagates non-EOF peer write errors recorded by the background
@@ -903,17 +909,10 @@ class AsyncTerminalStream:
         if self.writer is None:
             await asyncio.sleep(0)
             return
-        if self._write_queue or self._writer_draining:
-            self._ensure_writer_task()
-        if self._write_buffered_bytes <= self.write_high_water and not (
-            self.write_high_water == 0 and self._writer_draining
-        ):
+        if not self._write_queue and not self._writer_draining:
             await asyncio.sleep(0)
         while (
-            (
-                self._write_buffered_bytes > self.write_high_water
-                or (self.write_high_water == 0 and self._writer_draining)
-            )
+            (self._write_queue or self._writer_draining)
             and not self._closed
             and self._write_error is None
         ):
@@ -1013,6 +1012,8 @@ class AsyncTerminalStream:
         if self._task is None or self._task.done():
             self._closed = False
             self._task = asyncio.create_task(self._pump_loop())
+        if self._write_queue or self._writer_draining:
+            self._ensure_writer_task()
         return self._task
 
     async def aclose(self) -> None:
