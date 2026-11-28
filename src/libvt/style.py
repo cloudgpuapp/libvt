@@ -217,6 +217,23 @@ class Appearance:
     reverse_video : bool
         ``True`` when DEC mode ``?5`` (:attr:`~libvt.modes.Mode.DECSCNM`)
         inverts screen foreground and background colors.
+
+    References
+    ----------
+    - `xterm Control Sequences — Dynamic Colors (OSC 4 / 10-12)
+      <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+    - `ghostty-org/ghostty src/terminal/osc/parsers/color.zig (v1.4.0)
+      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/osc/parsers/color.zig#L18-L44>`__
+    - `ghostty-org/ghostty src/terminal/modes.zig — DECSCNM ?5 (v1.4.0)
+      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L368>`__
+
+    Examples
+    --------
+    >>> from libvt.config import ColorScheme
+    >>> from libvt.style import Appearance
+    >>> app = Appearance(scheme=ColorScheme.LIGHT, bg_rgb=(255, 255, 255))
+    >>> (app.scheme, app.bg_rgb)
+    (<ColorScheme.LIGHT: 2>, (255, 255, 255))
     """
 
     scheme: ColorScheme = ColorScheme.DARK
@@ -232,7 +249,35 @@ class Appearance:
         *,
         default_rgb: tuple[int, int, int],
     ) -> tuple[int, int, int]:
-        """Resolve *color* to 8-bit ``(r, g, b)`` using :attr:`palette_overrides`."""
+        """Resolve *color* to 8-bit ``(r, g, b)`` using :attr:`palette_overrides`.
+
+        Parameters
+        ----------
+        color : Color
+            Cell foreground, background, or underline color token (``None`` for
+            terminal default).
+        default_rgb : tuple[int, int, int]
+            Fallback ``(r, g, b)`` returned when *color* is ``None``.
+
+        Returns
+        -------
+        tuple[int, int, int]
+            Resolved 8-bit ``(r, g, b)`` color tuple.
+
+        References
+        ----------
+        - `xterm Control Sequences — OSC 4 Palette Overrides
+          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+
+        Examples
+        --------
+        >>> from libvt.style import AnsiColor, Appearance
+        >>> app = Appearance(palette_overrides=((1, (220, 40, 40)),))
+        >>> app.resolve_rgb(AnsiColor.RED, default_rgb=(255, 255, 255))
+        (220, 40, 40)
+        >>> app.resolve_rgb(None, default_rgb=(10, 20, 30))
+        (10, 20, 30)
+        """
         if color is None:
             return default_rgb
         if isinstance(color, RgbColor):

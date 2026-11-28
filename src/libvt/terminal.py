@@ -1657,6 +1657,27 @@ _TERMINFO_CAPS: dict[str, str] = {
 }
 
 
+def _validate_rgb_triplet(
+    val: tuple[int, int, int],
+    label: str,
+) -> tuple[int, int, int]:
+    """Validate that *val* is a 3-tuple of 8-bit integers in ``0..255``.
+
+    Examples
+    --------
+    >>> from libvt.terminal import _validate_rgb_triplet
+    >>> _validate_rgb_triplet((16, 32, 64), "bg_rgb")
+    (16, 32, 64)
+    """
+    if len(val) != 3 or any(
+        isinstance(c, bool) or not isinstance(c, int) or not (0 <= c <= 255)
+        for c in val
+    ):
+        msg = f"{label} must be 3 ints in 0..255, got {val!r}"
+        raise ValueError(msg)
+    return (val[0], val[1], val[2])
+
+
 class Terminal:
     """Headless terminal emulator over a streaming VT500 parser.
 
@@ -1938,20 +1959,70 @@ class Terminal:
 
     @property
     def appearance(self) -> Appearance:
-        """Return live :class:`~libvt.style.Appearance` of the working buffer."""
+        r"""Return live :class:`~libvt.style.Appearance` of the working buffer.
+
+        While DEC mode ``?2026`` synchronized output is active, live dynamic
+        color mutations appear on ``term.appearance`` immediately while
+        ``term.committed.appearance`` retains the pre-hold frame until ``?2026l``.
+
+        References
+        ----------
+        - `ghostty-org/ghostty src/terminal/modes.zig — ?2026 (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L402>`__
+        - `tmux/tmux input.c — OSC 10-12 / 104 / 110-112 (3.8)
+          <https://github.com/tmux/tmux/blob/3.8/input.c#L2748-L2770>`__
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(rows=2, cols=10)
+        >>> term.feed(b"\x1b[?2026h\x1b]11;#112233\x07")
+        >>> term.appearance.bg_rgb, term.committed.appearance.bg_rgb
+        ((17, 34, 51), (30, 30, 30))
+        """
         return self._current_appearance()
 
     def _effective_fg_rgb(self) -> tuple[int, int, int]:
+        r"""Return active guest ``OSC 10`` foreground RGB, else host ``fg_rgb``.
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal()
+        >>> term.feed(b"\x1b]10;#abcdef\x07")
+        >>> term._effective_fg_rgb()
+        (171, 205, 239)
+        """
         return (
             self._guest_fg_rgb if self._guest_fg_rgb is not None else self._host_fg_rgb
         )
 
     def _effective_bg_rgb(self) -> tuple[int, int, int]:
+        r"""Return active guest ``OSC 11`` background RGB, else host ``bg_rgb``.
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal()
+        >>> term.feed(b"\x1b]11;#010203\x07")
+        >>> term._effective_bg_rgb()
+        (1, 2, 3)
+        """
         return (
             self._guest_bg_rgb if self._guest_bg_rgb is not None else self._host_bg_rgb
         )
 
     def _effective_cursor_rgb(self) -> tuple[int, int, int]:
+        r"""Return active guest ``OSC 12`` cursor RGB, else host ``cursor_rgb``.
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal()
+        >>> term.feed(b"\x1b]12;#ff00aa\x07")
+        >>> term._effective_cursor_rgb()
+        (255, 0, 170)
+        """
         return (
             self._guest_cursor_rgb
             if self._guest_cursor_rgb is not None
@@ -1959,6 +2030,16 @@ class Terminal:
         )
 
     def _effective_palette_entry(self, idx: int) -> tuple[int, int, int]:
+        r"""Resolve 256-color *idx* prioritizing guest ``OSC 4``, then host, then base.
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal()
+        >>> term.feed(b"\x1b]4;1;#cc0000\x07")
+        >>> term._effective_palette_entry(1)
+        (204, 0, 0)
+        """
         guest = self._guest_palette.get(idx)
         if guest is not None:
             return guest
@@ -1968,10 +2049,30 @@ class Terminal:
         return _resolve_color_rgb(IndexedColor(idx), (0, 0, 0))
 
     def _bump_appearance(self) -> None:
+        """Invalidate cached :class:`~libvt.style.Appearance` and advance revision.
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal()
+        >>> rev0 = term._appearance_revision
+        >>> term._bump_appearance()
+        >>> term._appearance_revision == rev0 + 1
+        True
+        """
         self._cached_appearance = None
         self._appearance_revision += 1
 
     def _current_appearance(self, *, reverse_video: bool | None = None) -> Appearance:
+        """Compose a frozen :class:`~libvt.style.Appearance` from host + guest layers.
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal()
+        >>> term._current_appearance(reverse_video=True).reverse_video
+        True
+        """
         eff_rev = (
             self._modes.is_set(Mode.DECSCNM) if reverse_video is None else reverse_video
         )
@@ -2009,33 +2110,67 @@ class Terminal:
         cursor_rgb: tuple[int, int, int] | None = None,
         palette: collections.abc.Mapping[int, tuple[int, int, int]] | None = None,
     ) -> None:
-        """Update host theme defaults without clobbering active guest overrides.
+        r"""Update host theme defaults without clobbering active guest overrides.
 
         When DEC mode ``?2031`` (:attr:`~libvt.modes.Mode.COLOR_SCHEME_UPDATES`)
         is enabled and any host theme attribute changes, queues an unsolicited
         ``CSI ? 997 ; Ps n`` notification (subject to
-        :attr:`~libvt.config.Policy.emit_replies`).
+        :attr:`~libvt.config.Policy.emit_replies`). Subsequent guest resets
+        (``OSC 104``, ``OSC 110``-``112``, ``RIS``) fall back to the updated
+        host values.
+
+        Parameters
+        ----------
+        scheme : ColorScheme | None
+            Updated host color scheme (``DARK`` or ``LIGHT``).
+        fg_rgb : tuple[int, int, int] | None
+            Updated 8-bit host default foreground ``(r, g, b)``.
+        bg_rgb : tuple[int, int, int] | None
+            Updated 8-bit host default background ``(r, g, b)``.
+        cursor_rgb : tuple[int, int, int] | None
+            Updated 8-bit host cursor ``(r, g, b)``.
+        palette : collections.abc.Mapping[int, tuple[int, int, int]] | None
+            Replacement host 256-color palette overrides keyed by ``0..255``.
+
+        Raises
+        ------
+        ValueError
+            If any RGB channel or palette index falls outside ``0..255``.
+
+        References
+        ----------
+        - `Contour VT Extensions — Color-Palette Update Notifications (?2031)
+          <https://contour-terminal.org/vt-extensions/color-palette-update-notifications/>`__
+        - `ghostty-org/ghostty src/terminal/c/color_scheme.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/c/color_scheme.zig#L26-L40>`__
+        - `tmux/tmux input.c — ?2031 MODE_THEME_UPDATES (3.8)
+          <https://github.com/tmux/tmux/blob/3.8/input.c#L1984-L1988>`__
+
+        Examples
+        --------
+        >>> from libvt.config import ColorScheme
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(rows=2, cols=10)
+        >>> term.feed(b"\x1b[?2031h")
+        >>> term.set_theme(scheme=ColorScheme.LIGHT, bg_rgb=(250, 250, 250))
+        >>> term.drain_replies()
+        b'\x1b[?997;2n'
         """
-
-        def _val_rgb(
-            val: tuple[int, int, int],
-            label: str,
-        ) -> tuple[int, int, int]:
-            if len(val) != 3 or any(
-                isinstance(c, bool) or not isinstance(c, int) or not (0 <= c <= 255)
-                for c in val
-            ):
-                msg = f"{label} must be 3 ints in 0..255, got {val!r}"
-                raise ValueError(msg)
-            return (val[0], val[1], val[2])
-
         new_scheme = self._host_scheme if scheme is None else ColorScheme(scheme)
-        new_fg = self._host_fg_rgb if fg_rgb is None else _val_rgb(fg_rgb, "fg_rgb")
-        new_bg = self._host_bg_rgb if bg_rgb is None else _val_rgb(bg_rgb, "bg_rgb")
+        new_fg = (
+            self._host_fg_rgb
+            if fg_rgb is None
+            else _validate_rgb_triplet(fg_rgb, "fg_rgb")
+        )
+        new_bg = (
+            self._host_bg_rgb
+            if bg_rgb is None
+            else _validate_rgb_triplet(bg_rgb, "bg_rgb")
+        )
         new_cur = (
             self._host_cursor_rgb
             if cursor_rgb is None
-            else _val_rgb(cursor_rgb, "cursor_rgb")
+            else _validate_rgb_triplet(cursor_rgb, "cursor_rgb")
         )
         new_pal: dict[int, tuple[int, int, int]]
         if palette is None:
@@ -2046,7 +2181,7 @@ class Terminal:
                 if isinstance(k, bool) or not isinstance(k, int) or not (0 <= k <= 255):
                     msg = f"palette index must be an int in 0..255, got {k!r}"
                     raise ValueError(msg)
-                new_pal[k] = _val_rgb(v, f"palette[{k}]")
+                new_pal[k] = _validate_rgb_triplet(v, f"palette[{k}]")
 
         if (
             new_scheme == self._host_scheme
