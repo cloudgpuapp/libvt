@@ -110,6 +110,18 @@ def parse_flagged_line(line: str) -> tuple[TmuxLineFlags, str]:
     ------
     ValueError
         If *line* does not start with a valid ``<flags>`` space-delimited prefix.
+
+    References
+    ----------
+    - `tmux/tmux cmd-capture-pane.c (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/cmd-capture-pane.c#L41-L53>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.capture import TmuxLineFlags, parse_flagged_line
+    >>> flags, body = parse_flagged_line("PW $ echo hi")
+    >>> flags == (TmuxLineFlags.START_PROMPT | TmuxLineFlags.WRAPPED), body
+    (True, '$ echo hi')
     """
     raw_flags, sep, body = line.partition(" ")
     if not sep or not raw_flags or _FLAG_TOKEN_RE.match(raw_flags) is None:
@@ -123,15 +135,39 @@ def parse_flagged_line(line: str) -> tuple[TmuxLineFlags, str]:
 
 
 def _opt_int(raw: str, default: int) -> int:
+    """Parse optional signed 32-bit integer *raw*, falling back to *default*.
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.capture import _opt_int
+    >>> _opt_int("42", 0), _opt_int("", 80)
+    (42, 80)
+    """
     val = _parse_ascii_int(raw.strip(), min_val=-2_147_483_648, max_val=2_147_483_647)
     return default if val is None else val
 
 
 def _opt_saved_coord(raw: str) -> int | None:
+    """Parse saved ``tmux`` cursor coordinate, mapping ``UINT_MAX`` to ``None``.
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.capture import _opt_saved_coord
+    >>> _opt_saved_coord("5"), _opt_saved_coord("4294967295")
+    (5, None)
+    """
     return _parse_ascii_uint(raw.strip(), max_val=_TMUX_UINT_MAX - 1)
 
 
 def _opt_bool(raw: str, *, default: bool = False) -> bool:
+    """Parse ``tmux`` format boolean token (``"0"`` -> ``False``, empty -> *default*).
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.capture import _opt_bool
+    >>> _opt_bool("1"), _opt_bool("0"), _opt_bool("", default=True)
+    (True, False, True)
+    """
     s = raw.strip()
     if not s:
         return default
@@ -238,22 +274,51 @@ class TmuxPaneMetadata:
 
     @property
     def pending_wrap(self) -> bool:
-        """Return ``True`` when ``cursor_x >= cols`` encodes ``pending_wrap``."""
+        """Return ``True`` when ``cursor_x >= cols`` encodes ``pending_wrap``.
+
+        Examples
+        --------
+        >>> from libvt.contrib.tmux.capture import TmuxPaneMetadata
+        >>> TmuxPaneMetadata(cols=10, cursor_x=10).pending_wrap
+        True
+        """
         return self.cursor_x >= self.cols and self.wrap_flag
 
     @property
     def clamped_cursor_col(self) -> int:
-        """Return zero-based cursor column clamped into ``[0, cols - 1]``."""
+        """Return zero-based cursor column clamped into ``[0, cols - 1]``.
+
+        Examples
+        --------
+        >>> from libvt.contrib.tmux.capture import TmuxPaneMetadata
+        >>> TmuxPaneMetadata(cols=10, cursor_x=10).clamped_cursor_col
+        9
+        """
         return min(max(0, self.cursor_x), max(0, self.cols - 1))
 
     @property
     def clamped_cursor_row(self) -> int:
-        """Return zero-based cursor row clamped into ``[0, rows - 1]``."""
+        """Return zero-based cursor row clamped into ``[0, rows - 1]``.
+
+        Examples
+        --------
+        >>> from libvt.contrib.tmux.capture import TmuxPaneMetadata
+        >>> TmuxPaneMetadata(rows=5, cursor_y=9).clamped_cursor_row
+        4
+        """
         return min(max(0, self.cursor_y), max(0, self.rows - 1))
 
     @classmethod
     def from_format_line(cls, line: str) -> TmuxPaneMetadata:
-        """Parse one line emitted by ``display-message -p TMUX_METADATA_FORMAT``."""
+        r"""Parse one line emitted by ``display-message -p TMUX_METADATA_FORMAT``.
+
+        Examples
+        --------
+        >>> from libvt.contrib.tmux.capture import TmuxPaneMetadata
+        >>> meta = TmuxPaneMetadata.from_format_line("80\t24\t3\t1")
+        >>> (meta.cols, meta.rows, meta.cursor_x, meta.cursor_y)
+        (80, 24, 3, 1)
+        """
         cleaned = line.rstrip("\r\n")
         parts = cleaned.split("\t", 26)
         if len(parts) < 27:
@@ -372,7 +437,20 @@ class TmuxCaptureResult:
 
 
 def _rewrite_tmux_overline_sgr(params: CsiParams) -> CsiParams:
-    """Rewrite ``tmux`` ``grid_string_cells_code`` ``5:3`` SGR groups to ``53``."""
+    """Rewrite ``tmux`` ``grid_string_cells_code`` ``5:3`` SGR groups to ``53``.
+
+    References
+    ----------
+    - `tmux/tmux grid.c (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/grid.c#L1085-L1104>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.capture import _rewrite_tmux_overline_sgr
+    >>> from libvt.parser import CsiParams
+    >>> _rewrite_tmux_overline_sgr(CsiParams((5, 3), 0b10, 0)).values
+    (53,)
+    """
     if params.colon_mask == 0 or 5 not in params.values:
         return params
     vals = params.values
@@ -438,7 +516,20 @@ def _rewrite_tmux_overline_sgr(params: CsiParams) -> CsiParams:
 
 
 class _CaptureRowSink:
-    r"""Internal parser sink expanding ``GRID_FLAG_TAB`` ``\t`` with active SGR."""
+    r"""Internal parser sink expanding ``GRID_FLAG_TAB`` ``\t`` with active SGR.
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.capture import _CaptureRowSink
+    >>> from libvt.terminal import Terminal
+    >>> t = Terminal(rows=1, cols=8)
+    >>> sink = _CaptureRowSink(t, 8, (4,))
+    >>> sink.on_print("a")
+    >>> sink.on_execute(0x09)
+    >>> sink.on_print("b")
+    >>> t.lines
+    ('a   b',)
+    """
 
     __slots__ = ("_cols", "_scratch", "_tabstops")
 
@@ -448,14 +539,17 @@ class _CaptureRowSink:
         cols: int,
         tabstops: tuple[int, ...],
     ) -> None:
+        """Bind a 1-row *scratch* terminal, column width, and tabstop columns."""
         self._scratch = scratch
         self._cols = cols
         self._tabstops = tabstops
 
     def on_print(self, text: str) -> None:
+        """Write printable *text* onto the scratch row."""
         self._scratch._handle_print(text)
 
     def on_execute(self, byte: int) -> None:
+        """Expand ``HT`` (``0x09``) using active SGR spaces or apply ``SO``/``SI``."""
         if byte == 0x09:
             scr = self._scratch.screen
             eff_col = 0 if scr._pending_wrap else scr._cur_col
@@ -471,6 +565,7 @@ class _CaptureRowSink:
             self._scratch._handle_execute(byte)
 
     def on_esc(self, intermediates: bytes, final: int) -> None:
+        """Ignore ``ESC`` sequences inside ``capture-pane`` row fragments."""
         return
 
     def on_csi(
@@ -480,6 +575,7 @@ class _CaptureRowSink:
         intermediates: bytes,
         final: int,
     ) -> None:
+        """Apply ``SGR`` (``m``) with ``5:3`` -> ``53`` overline normalization."""
         if prefix == 0 and not intermediates and final == 0x6D:
             self._scratch._handle_csi(
                 prefix,
@@ -489,6 +585,7 @@ class _CaptureRowSink:
             )
 
     def on_osc(self, code: int, data: bytes, terminator: bytes) -> None:
+        """Apply ``OSC 8`` hyperlinks emitted by ``capture-pane -e``."""
         if code == 8:
             self._scratch._handle_osc(code, data, terminator)
 
@@ -500,13 +597,23 @@ class _CaptureRowSink:
         final: int,
         data: bytes,
     ) -> None:
+        """Ignore ``DCS`` payloads inside ``capture-pane`` row fragments."""
         return
 
     def on_apc(self, data: bytes) -> None:
+        """Ignore ``APC`` payloads inside ``capture-pane`` row fragments."""
         return
 
 
 def _split_capture_lines(raw: CaptureInput) -> list[str]:
+    r"""Normalize ``capture-pane`` *raw* input into a list of CR/LF-free lines.
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.capture import _split_capture_lines
+    >>> _split_capture_lines("row0\nrow1\n")
+    ['row0', 'row1']
+    """
     if isinstance(raw, collections.abc.Sequence) and not isinstance(
         raw, (str, bytes, bytearray)
     ):
@@ -523,6 +630,17 @@ def _split_capture_lines(raw: CaptureInput) -> list[str]:
 
 
 def _row_trimmed_text_and_cols(row: _Row) -> tuple[str, int]:
+    """Return ``(trimmed_text, end_col)`` stripping trailing ASCII spaces.
+
+    Examples
+    --------
+    >>> from libvt._grid import _Row
+    >>> from libvt.contrib.tmux.capture import _row_trimmed_text_and_cols
+    >>> r = _Row(6)
+    >>> r.write_ascii_slice(0, "hi    ", 0, None)
+    >>> _row_trimmed_text_and_cols(r)
+    ('hi', 2)
+    """
     t_end = row.text_used
     while t_end > 0 and row.char_at(t_end - 1) == " ":
         t_end -= 1
@@ -541,6 +659,24 @@ def _infer_wraps_from_joined(
     policy: Policy,
     limits: Limits,
 ) -> tuple[list[bool], list[bool]] | None:
+    """Infer per-row soft-wrap and wide-spacer flags by replaying ``-J`` output.
+
+    Examples
+    --------
+    >>> from libvt.config import DEFAULT_LIMITS
+    >>> from libvt.contrib.tmux.capture import _infer_wraps_from_joined
+    >>> from libvt.contrib.tmux.profile import TMUX_CAPTURE_POLICY, TMUX_PROFILE
+    >>> _infer_wraps_from_joined(
+    ...     ["abcd", "ef"],
+    ...     ["abcdef"],
+    ...     cols=4,
+    ...     tabstops=(),
+    ...     profile=TMUX_PROFILE,
+    ...     policy=TMUX_CAPTURE_POLICY,
+    ...     limits=DEFAULT_LIMITS,
+    ... )
+    ([True, False], [False, False])
+    """
     n = len(plain_rows)
     raw_lines = _split_capture_lines(joined_raw)
     if (
@@ -616,6 +752,18 @@ def _infer_wraps_from_joined(
 
 
 def _trim_unwrapped_row(row: _Row) -> None:
+    """Trim trailing blank padding cells on an unwrapped capture row.
+
+    Examples
+    --------
+    >>> from libvt._grid import _Row
+    >>> from libvt.contrib.tmux.capture import _trim_unwrapped_row
+    >>> r = _Row(5)
+    >>> r.write_ascii_slice(0, "ok   ", 0, None)
+    >>> _trim_unwrapped_row(r)
+    >>> r.text_used
+    2
+    """
     row.trim_trailing_blanks()
 
 
@@ -627,6 +775,13 @@ def _apply_wide_spacer_heads(
     inferred_spacers: list[bool] | None = None,
     indices: collections.abc.Iterable[int] | None = None,
 ) -> None:
+    """Restore ``SPACER_HEAD`` cells before wrapped wide glyphs on row ``i + 1``.
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.capture import _apply_wide_spacer_heads
+    >>> _apply_wide_spacer_heads([], cols=4, trim_trailing=False)
+    """
     if cols <= 0 or len(decoded_rows) < 2:
         return
     scan = range(len(decoded_rows) - 1) if indices is None else indices
@@ -663,6 +818,26 @@ def _decode_capture_rows(
     policy: Policy,
     limits: Limits,
 ) -> tuple[list[_Row], list[TmuxLineFlags], bool]:
+    """Decode captured SGR/text lines into grid ``_Row`` objects and line flags.
+
+    Examples
+    --------
+    >>> from libvt.config import DEFAULT_LIMITS
+    >>> from libvt.contrib.tmux.capture import _decode_capture_rows
+    >>> from libvt.contrib.tmux.profile import TMUX_CAPTURE_POLICY, TMUX_PROFILE
+    >>> rows, flags, exact = _decode_capture_rows(
+    ...     ["- ok"],
+    ...     cols=6,
+    ...     tabstops=(),
+    ...     flagged=True,
+    ...     joined_capture=None,
+    ...     profile=TMUX_PROFILE,
+    ...     policy=TMUX_CAPTURE_POLICY,
+    ...     limits=DEFAULT_LIMITS,
+    ... )
+    >>> len(rows), exact
+    (1, True)
+    """
     flags_list: list[TmuxLineFlags] = []
     bodies: list[str] = []
     if flagged:
@@ -751,6 +926,16 @@ def _install_rows_into_screen(
     rows: int,
     cols: int,
 ) -> list[PromptZone]:
+    """Split *decoded_rows* into *target* history + viewport and extract prompts.
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.capture import _install_rows_into_screen
+    >>> from libvt.screen import Screen
+    >>> scr = Screen(rows=2, cols=6, scrollback=4)
+    >>> _install_rows_into_screen(scr, [], [], rows=2, cols=6)
+    []
+    """
     total = len(decoded_rows)
     hist_count = max(0, total - rows)
     target._history.clear()
@@ -807,6 +992,30 @@ def _populate_screen_from_lines(
     policy: Policy,
     limits: Limits,
 ) -> tuple[tuple[TmuxLineFlags, ...], bool, list[PromptZone]]:
+    """Decode *raw_lines* and install history, viewport, and prompt zones on *target*.
+
+    Examples
+    --------
+    >>> from libvt.config import DEFAULT_LIMITS
+    >>> from libvt.contrib.tmux.capture import _populate_screen_from_lines
+    >>> from libvt.contrib.tmux.profile import TMUX_CAPTURE_POLICY, TMUX_PROFILE
+    >>> from libvt.screen import Screen
+    >>> scr = Screen(rows=2, cols=6, scrollback=4)
+    >>> flags, exact, zones = _populate_screen_from_lines(
+    ...     scr,
+    ...     ["- hi"],
+    ...     rows=2,
+    ...     cols=6,
+    ...     tabstops=(),
+    ...     flagged=True,
+    ...     joined_capture=None,
+    ...     profile=TMUX_PROFILE,
+    ...     policy=TMUX_CAPTURE_POLICY,
+    ...     limits=DEFAULT_LIMITS,
+    ... )
+    >>> exact, zones
+    (True, [])
+    """
     decoded_rows, flags_list, exact_wraps = _decode_capture_rows(
         raw_lines,
         cols=cols,
@@ -913,6 +1122,20 @@ def decode_tmux_capture(
     TmuxCaptureResult
         Reconstructed terminal, immutable snapshot, completeness report, and
         parsed per-line flags.
+
+    References
+    ----------
+    - `tmux/tmux cmd-capture-pane.c (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/cmd-capture-pane.c#L41-L53>`__
+    - `tmux/tmux grid.c (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/grid.c#L1085-L1104>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.capture import decode_tmux_capture
+    >>> res = decode_tmux_capture(["\x1b[32mready\x1b[0m", "done"], rows=2, cols=10)
+    >>> res.snapshot.lines
+    ('ready', 'done')
     """
     fallback_sb = 2_000 if scrollback is None else scrollback
     if isinstance(metadata, str):
@@ -1240,7 +1463,7 @@ class TmuxCaptureCommand:
         policy: Policy = TMUX_CAPTURE_POLICY,
         limits: Limits = DEFAULT_LIMITS,
     ) -> TmuxCaptureResult:
-        """Split chained ``tmux`` stdout and decode into a :class:`TmuxCaptureResult`.
+        r"""Split chained ``tmux`` stdout and decode into a :class:`TmuxCaptureResult`.
 
         Parameters
         ----------
@@ -1265,6 +1488,26 @@ class TmuxCaptureCommand:
         ------
         ValueError
             If *output* is missing expected nonce boundary markers.
+
+        Examples
+        --------
+        >>> from libvt.contrib.tmux.capture import build_tmux_capture_command
+        >>> cmd = build_tmux_capture_command(
+        ...     "%0",
+        ...     nonce="NONCE_1234",
+        ...     include_saved_primary=False,
+        ... )
+        >>> res = cmd.parse(
+        ...     [
+        ...         "NONCE_1234:PRE:8\t2\t0\t0",
+        ...         "NONCE_1234:CAPTURE",
+        ...         "- ok",
+        ...         "- ",
+        ...         "NONCE_1234:POST:8\t2\t0\t0",
+        ...     ]
+        ... )
+        >>> res.snapshot.lines
+        ('ok', '')
         """
         lines = _split_capture_lines(output)
         pre_prefix = f"{self.nonce}:PRE:"
@@ -1360,6 +1603,14 @@ class TmuxCaptureCommand:
 
 
 def _escape_tmux_arg(value: str) -> str:
+    r"""Escape a trailing ``;`` on a ``tmux`` argument so command chaining is safe.
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.capture import _escape_tmux_arg
+    >>> _escape_tmux_arg("%0"), _escape_tmux_arg("win;")
+    ('%0', 'win\\;')
+    """
     return f"{value[:-1]}\\;" if value.endswith(";") else value
 
 
@@ -1370,7 +1621,7 @@ def build_tmux_capture_command(
     include_saved_primary: bool = True,
     nonce: str | None = None,
 ) -> TmuxCaptureCommand:
-    """Build a single-invocation ``tmux`` command chaining metadata and capture.
+    r"""Build a single-invocation ``tmux`` command chaining metadata and capture.
 
     Chains ``display-message`` and ``capture-pane -S - -E - -e -p -N -T -F`` on
     ``tmux >= 3.8`` (falling back to ``-e -p -N -T`` + ``-e -p -J`` on
@@ -1404,6 +1655,18 @@ def build_tmux_capture_command(
     ------
     ValueError
         If *target*, *tmux_version*, or *nonce* is invalid.
+
+    References
+    ----------
+    - `tmux/tmux cmd-capture-pane.c (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/cmd-capture-pane.c#L41-L53>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.capture import build_tmux_capture_command
+    >>> cmd = build_tmux_capture_command("%1", tmux_version="3.8a", nonce="CAP_NONCE_1")
+    >>> cmd.flagged, cmd.trim_trailing, cmd.has_joined
+    (True, True, False)
     """
     if target is not None and (
         not target or any(ch in target for ch in ("\x00", "\r", "\n"))

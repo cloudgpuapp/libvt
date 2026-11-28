@@ -25,6 +25,17 @@ def unescape_tmux_control_output(data: collections.abc.Buffer | str) -> bytes:
     bytes
         Unescaped raw VT byte stream ready for
         :meth:`~libvt.terminal.Terminal.feed`.
+
+    References
+    ----------
+    - `tmux/tmux control.c — %output / %extended-output octal encoding (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/control.c#L818-L841>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.control import unescape_tmux_control_output
+    >>> unescape_tmux_control_output(r"\033[32mok\033[0m\015\012")
+    b'\x1b[32mok\x1b[0m\r\n'
     """
     raw = (
         data.encode("utf-8", errors="surrogateescape")

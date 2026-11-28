@@ -41,6 +41,19 @@ def parse_tmux_version(version: tuple[int, int] | str) -> tuple[int, int]:
         If *version* is neither a ``tuple`` nor a ``str``.
     ValueError
         If *version* does not match a valid ``(major, minor)`` pair.
+
+    References
+    ----------
+    - `tmux/tmux input.c — XTVERSION (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/input.c#L1885-L1891>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.profile import parse_tmux_version
+    >>> parse_tmux_version("tmux 3.8-rc3")
+    (3, 8)
+    >>> parse_tmux_version("next-3.9")
+    (3, 9)
     """
     if isinstance(version, tuple):
         if len(version) != 2 or any(
@@ -72,7 +85,7 @@ def tmux_profile(
     sixel: bool = False,
     clipboard: bool = False,
 ) -> Profile:
-    """Build a version-specific ``tmux`` inner-pane :class:`~libvt.config.Profile`.
+    r"""Build a version-specific ``tmux`` inner-pane :class:`~libvt.config.Profile`.
 
     Parameters
     ----------
@@ -87,6 +100,20 @@ def tmux_profile(
     -------
     Profile
         Frozen capability profile matching ``tmux`` inner-pane emulation.
+
+    References
+    ----------
+    - `tmux/tmux input.c — DA1 / DA2 (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/input.c#L1582-L1609>`__
+    - `tmux/tmux screen-write.c — screen_write_reset (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/screen-write.c#L423-L437>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.profile import tmux_profile
+    >>> prof = tmux_profile("3.8a", sixel=True, clipboard=True)
+    >>> prof.identity.da1
+    b'\x1b[?1;2;4;52c'
     """
     major, minor = parse_tmux_version(version)
     at_least_3_9 = (major, minor) >= (3, 9)

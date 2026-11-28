@@ -70,7 +70,19 @@ __all__ = [
 
 
 def __getattr__(name: str) -> object:
-    """Resolve lazy ``libvt.contrib.tmux`` re-exports on first access."""
+    """Resolve lazy ``libvt.contrib.tmux`` re-exports on first access.
+
+    References
+    ----------
+    - `PEP 562 — Module __getattr__ and __dir__
+      <https://peps.python.org/pep-0562/>`__
+
+    Examples
+    --------
+    >>> import libvt.contrib.tmux
+    >>> libvt.contrib.tmux.parse_tmux_version("3.8a")
+    (3, 8)
+    """
     target = _LAZY_EXPORTS.get(name)
     if target is None:
         msg = f"module {__name__!r} has no attribute {name!r}"
@@ -82,5 +94,17 @@ def __getattr__(name: str) -> object:
 
 
 def __dir__() -> list[str]:
-    """Return module attributes including lazy ``__all__`` exports."""
+    """Return module attributes including lazy ``__all__`` exports.
+
+    References
+    ----------
+    - `PEP 562 — Module __getattr__ and __dir__
+      <https://peps.python.org/pep-0562/>`__
+
+    Examples
+    --------
+    >>> import libvt.contrib.tmux
+    >>> "tmux_profile" in dir(libvt.contrib.tmux)
+    True
+    """
     return sorted({*globals(), *__all__})
