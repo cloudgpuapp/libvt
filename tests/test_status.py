@@ -465,3 +465,8 @@ def test_passive_observer_policy_clipboard_read_event_and_ground_state() -> None
     assert pt.at_ground_state is False
     pt.feed(b"\x1bPtmux;m\x1b\\")
     assert pt.at_ground_state is True
+
+    # DECRQCRA (CSI * y) is a dispatched no-op even under Policy(strict=True).
+    strict_t = libvt.Terminal(rows=2, cols=10, policy=Policy(strict=True))
+    strict_t.feed(b"\x1b[1;1;1;1;2;2*y")
+    assert strict_t.drain_replies() == b""

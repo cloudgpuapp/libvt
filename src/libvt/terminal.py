@@ -1625,6 +1625,7 @@ class Terminal:
         self._newline_mode: bool = newline_mode
         self._on_event = on_event
         self._on_pty_write = on_pty_write
+        self._on_reply_queued: collections.abc.Callable[[], None] | None = None
         self._record_events = record_events
         self._recorder = recorder
         self._events: collections.deque[Event] = collections.deque()
@@ -2247,13 +2248,19 @@ class Terminal:
     def enqueue_reply(self, data: collections.abc.Buffer, /) -> None:
         r"""Queue explicit host reply *data* onto :meth:`drain_replies`.
 
+        When ``on_pty_write`` was passed at construction, *data* forwards
+        synchronously to ``on_pty_write(bytes(data))`` instead of buffering.
+        Otherwise *data* appends to :meth:`drain_replies` (waking an attached
+        :mod:`libvt.aio` session writer if present), or is dropped in full if
+        buffering it would exceed :attr:`~libvt.config.Limits.max_reply_bytes`.
+        Works regardless of :attr:`~libvt.config.Policy.emit_replies`.
+
         Parameters
         ----------
         data : collections.abc.Buffer
             Wire-formatted response bytes supplied by the host driver (such as
             an ``OSC 52`` clipboard payload answering
-            :class:`~libvt.events.ClipboardReadRequested`), bounded by
-            :attr:`~libvt.config.Limits.max_reply_bytes` when buffered.
+            :class:`~libvt.events.ClipboardReadRequested`).
 
         References
         ----------
@@ -2279,6 +2286,8 @@ class Terminal:
             return
         if len(self._replies) + len(payload) <= self._limits.max_reply_bytes:
             self._replies.extend(payload)
+            if self._on_reply_queued is not None:
+                self._on_reply_queued()
 
     def encode(self, event: InputEvent, /) -> bytes:
         """Encode *event* into outbound PTY bytes using active terminal modes."""
@@ -4089,6 +4098,10 @@ class Terminal:
             ps = params.raw_or_default(0, 0)
             self._protected = ps == 1
             self._sync_pen_cache()
+            return
+
+        # DECRQCRA: CSI Pid ; Pp ; Pt ; Pl ; Pb ; Pr * y (dispatched no-op)
+        if prefix == 0 and intermediates == b"*" and final == ord("y"):
             return
 
         if intermediates:

@@ -57,6 +57,12 @@ async def test_async_terminal_stream_sync_coalescing_replies_and_timeout() -> No
     assert snap[0].text == "wedged"
     assert bytes(writer.buffer) == b"\x1b[1;7R"
 
+    # Out-of-band enqueue_reply wakes an idle stream writer without further reads.
+    stream.terminal.enqueue_reply(b"\x1b]52;c;aGk=\x07")
+    assert bytes(writer.buffer) == b"\x1b[1;7R\x1b]52;c;aGk=\x07"
+    await stream.aclose()
+    assert stream.terminal._on_reply_queued is None
+
     async with AsyncTerminalStream(
         asyncio.StreamReader(),
         rows=2,
