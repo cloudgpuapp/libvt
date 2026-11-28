@@ -367,4 +367,20 @@ def test_open_event_base_titles_cwd_sources_and_osc_633() -> None:
         )
         in evs
     )
-    assert len([e for e in evs if isinstance(e, PromptMark)]) == 4
+    prompt_marks = [e for e in evs if isinstance(e, PromptMark)]
+    assert len(prompt_marks) == 4
+    assert prompt_marks[-1].zone.exit_code == 42
+
+    # max_prompt_zones=0 still deduplicates dual 133+633 marks, and k=c/k=r
+    # continuation prompts preserve active OSC 7501 working status.
+    zero_z = libvt.Terminal(
+        rows=2,
+        cols=20,
+        record_events=True,
+        limits=Limits(max_prompt_zones=0),
+    )
+    zero_z.feed(
+        b"\x1b]7501;state=working:id=job\x07\x1b]133;A;k=c\x07\x1b]633;A;k=r\x07"
+    )
+    assert zero_z.program_status is not None
+    assert len([e for e in zero_z.drain_events() if isinstance(e, PromptMark)]) == 1

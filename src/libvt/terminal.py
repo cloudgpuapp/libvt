@@ -1592,6 +1592,7 @@ class Terminal:
             maxlen=limits.max_prompt_zones,
         )
         self._last_prompt_osc_code: int = 0
+        self._last_prompt_zone: PromptZone | None = None
         self._status_store = ProgramStatusStore(
             max_records=limits.max_status_records,
         )
@@ -2286,6 +2287,7 @@ class Terminal:
             if changed_z:
                 self._prompt_zones.clear()
                 self._last_prompt_osc_code = 0
+                self._last_prompt_zone = None
                 self._prompt_zones.extend(updated_z)
                 self._aux_revision += 1
         if not self._modes.is_set(Mode.DECAWM):
@@ -2405,6 +2407,7 @@ class Terminal:
                 self._has_alt_saved = False
                 self._prompt_zones.clear()
                 self._last_prompt_osc_code = 0
+                self._last_prompt_zone = None
             self._title = ""
             self._icon_title = ""
             self._window_name = ""
@@ -2659,6 +2662,8 @@ class Terminal:
         if changed:
             self._prompt_zones.clear()
             self._prompt_zones.extend(updated)
+            self._last_prompt_osc_code = 0
+            self._last_prompt_zone = None
             self._aux_revision += 1
 
     def _linefeed(self, scr: Screen, *, carriage_return: bool = False) -> None:
@@ -4666,32 +4671,48 @@ class Terminal:
         if not self._screens.active_is_alt:
             abs_r = self._screens.primary.scrolled_total + scr._cur_row
             cur_c = scr._cur_col
+            last = self._last_prompt_zone
             if (
-                self._prompt_zones
+                last is not None
                 and self._last_prompt_osc_code != 0
                 and self._last_prompt_osc_code != osc_code
+                and last.kind == kind
+                and last.abs_row == abs_r
+                and last.col == cur_c
             ):
-                last = self._prompt_zones[-1]
-                if last.kind == kind and last.abs_row == abs_r and last.col == cur_c:
-                    self._last_prompt_osc_code = 0
-                    if last.exit_code is None and exit_code is not None:
-                        self._prompt_zones[-1] = PromptZone(
-                            kind=kind,
-                            abs_row=abs_r,
-                            col=cur_c,
-                            exit_code=exit_code,
-                        )
-                        self._aux_revision += 1
-                    if (
-                        kind == PromptKind.PROMPT_START
-                        and not is_continuation
-                        and self._status_store.on_prompt_start()
-                    ):
-                        self._aux_revision += 1
-                        self._emit_event(
-                            ProgramStatusChanged(status=self._status_store.most_urgent),
-                        )
-                    return
+                self._last_prompt_osc_code = 0
+                if last.exit_code is None and exit_code is not None:
+                    updated_zone = PromptZone(
+                        kind=kind,
+                        abs_row=abs_r,
+                        col=cur_c,
+                        exit_code=exit_code,
+                    )
+                    self._last_prompt_zone = updated_zone
+                    if self._prompt_zones and self._prompt_zones[-1] == last:
+                        self._prompt_zones[-1] = updated_zone
+                    replaced_queued = False
+                    for ev_idx in range(len(self._events) - 1, -1, -1):
+                        ev_item = self._events[ev_idx]
+                        if isinstance(ev_item, PromptMark) and ev_item.zone == last:
+                            self._events[ev_idx] = PromptMark(zone=updated_zone)
+                            replaced_queued = True
+                            break
+                    if not replaced_queued:
+                        self._emit_event(PromptMark(zone=updated_zone))
+                    elif self._on_event is not None:
+                        self._on_event(PromptMark(zone=updated_zone))
+                    self._aux_revision += 1
+                if (
+                    kind == PromptKind.PROMPT_START
+                    and not is_continuation
+                    and self._status_store.on_prompt_start()
+                ):
+                    self._aux_revision += 1
+                    self._emit_event(
+                        ProgramStatusChanged(status=self._status_store.most_urgent),
+                    )
+                return
             zone = PromptZone(
                 kind=kind,
                 abs_row=abs_r,
@@ -4699,6 +4720,7 @@ class Terminal:
                 exit_code=exit_code,
             )
             self._prompt_zones.append(zone)
+            self._last_prompt_zone = zone
             self._last_prompt_osc_code = osc_code
             self._aux_revision += 1
             self._step_event |= StopOn.PROMPT_MARK
@@ -4914,7 +4936,9 @@ class Terminal:
             if raw_kind in ("A", "B", "C", "D"):
                 kind = PromptKind(raw_kind)
                 exit_code: int | None = None
-                is_continuation = any(p.strip() == "k=s" for p in parts[1:])
+                is_continuation = any(
+                    p.strip() in ("k=c", "k=s", "k=r") for p in parts[1:]
+                )
                 if kind == PromptKind.COMMAND_FINISHED and len(parts) >= 2:
                     exit_code = _parse_ascii_int(
                         parts[1],
@@ -4934,7 +4958,7 @@ class Terminal:
                 parts = text.split(";")
                 kind = PromptKind(subcmd)
                 exit_code_633: int | None = None
-                is_cont_633 = any(p.strip() == "k=s" for p in parts[1:])
+                is_cont_633 = any(p.strip() in ("k=c", "k=s", "k=r") for p in parts[1:])
                 if kind == PromptKind.COMMAND_FINISHED and len(parts) >= 2:
                     exit_code_633 = _parse_ascii_int(
                         parts[1],
