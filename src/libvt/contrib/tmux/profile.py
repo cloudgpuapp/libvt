@@ -94,7 +94,8 @@ def tmux_profile(
     sixel : bool
         Advertise ``;4`` in ``DA1`` (``tmux`` built with ``SIXEL`` support).
     clipboard : bool
-        Advertise ``;52`` in ``DA1`` (``tmux`` ``set-clipboard`` enabled).
+        Advertise ``;52`` in ``DA1`` (explicit override matching ``tmux >= 3.9``
+        with ``set-clipboard on``).
 
     Returns
     -------
@@ -103,19 +104,27 @@ def tmux_profile(
 
     References
     ----------
-    - `tmux/tmux input.c — DA1 / DA2 (3.8)
-      <https://github.com/tmux/tmux/blob/3.8/input.c#L1582-L1609>`__
+    - `tmux/tmux input.c — DA1 ;4 / ;52 (3daf263)
+      <https://github.com/tmux/tmux/blob/3daf263/input.c#L1649-L1670>`__
+    - `tmux/tmux input.c — DECRQSS (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/input.c#L2800-L2865>`__
     - `tmux/tmux screen-write.c — screen_write_reset (3.8)
       <https://github.com/tmux/tmux/blob/3.8/screen-write.c#L423-L437>`__
 
     Examples
     --------
     >>> from libvt.contrib.tmux.profile import tmux_profile
-    >>> prof = tmux_profile("3.8a", sixel=True, clipboard=True)
+    >>> prof = tmux_profile("3.9", sixel=True, clipboard=True)
     >>> prof.identity.da1
     b'\x1b[?1;2;4;52c'
+    >>> (
+    ...     tmux_profile("3.5").queries.decrqss_enabled,
+    ...     tmux_profile("3.6").queries.decrqss_enabled,
+    ... )
+    (False, True)
     """
     major, minor = parse_tmux_version(version)
+    at_least_3_6 = (major, minor) >= (3, 6)
     at_least_3_9 = (major, minor) >= (3, 9)
     da1_attrs = ["1", "2"]
     if sixel:
@@ -132,7 +141,7 @@ def tmux_profile(
             osc_7501_capabilities="?" if at_least_3_9 else "",
         ),
         queries=QueryBehavior(
-            decrqss_enabled=True,
+            decrqss_enabled=at_least_3_6,
             xtgettcap_enabled=False,
             kitty_keyboard_query_enabled=False,
         ),

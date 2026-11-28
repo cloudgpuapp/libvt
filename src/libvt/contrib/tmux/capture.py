@@ -114,7 +114,7 @@ def parse_flagged_line(line: str) -> tuple[TmuxLineFlags, str]:
     References
     ----------
     - `tmux/tmux cmd-capture-pane.c (3.8)
-      <https://github.com/tmux/tmux/blob/3.8/cmd-capture-pane.c#L41-L53>`__
+      <https://github.com/tmux/tmux/blob/3.8/cmd-capture-pane.c#L379-L400>`__
 
     Examples
     --------
@@ -442,7 +442,7 @@ def _rewrite_tmux_overline_sgr(params: CsiParams) -> CsiParams:
     References
     ----------
     - `tmux/tmux grid.c (3.8)
-      <https://github.com/tmux/tmux/blob/3.8/grid.c#L1085-L1104>`__
+      <https://github.com/tmux/tmux/blob/3.8/grid.c#L1092-L1129>`__
 
     Examples
     --------
@@ -1128,9 +1128,9 @@ def decode_tmux_capture(
     References
     ----------
     - `tmux/tmux cmd-capture-pane.c (3.8)
-      <https://github.com/tmux/tmux/blob/3.8/cmd-capture-pane.c#L41-L53>`__
+      <https://github.com/tmux/tmux/blob/3.8/cmd-capture-pane.c#L379-L400>`__
     - `tmux/tmux grid.c (3.8)
-      <https://github.com/tmux/tmux/blob/3.8/grid.c#L1085-L1104>`__
+      <https://github.com/tmux/tmux/blob/3.8/grid.c#L1092-L1129>`__
 
     Examples
     --------
@@ -1666,7 +1666,7 @@ def build_tmux_capture_command(
     References
     ----------
     - `tmux/tmux cmd-capture-pane.c (3.8)
-      <https://github.com/tmux/tmux/blob/3.8/cmd-capture-pane.c#L41-L53>`__
+      <https://github.com/tmux/tmux/blob/3.8/cmd-capture-pane.c#L379-L400>`__
 
     Examples
     --------

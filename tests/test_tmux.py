@@ -34,6 +34,12 @@ def test_control_mode_unescape_and_metadata_format_parsing() -> None:
         == b"\x1b[?1;2;4;52c"
     )
     assert tmux_profile("3.8a").identity.da1 == b"\x1b[?1;2c"
+    tm_35 = libvt.Terminal(rows=2, cols=8, profile=tmux_profile("3.5"))
+    tm_35.feed(b"\x1bP$q q\x1b\\")
+    assert tm_35.drain_replies() == b""
+    tm_36 = libvt.Terminal(rows=2, cols=8, profile=tmux_profile("3.6"))
+    tm_36.feed(b"\x1bP$q q\x1b\\")
+    assert tm_36.drain_replies() == b"\x1bP1$r1 q\x1b\\"
 
     assert unescape_tmux_control_output(r"\033[31mhi\134there\015\012") == (
         b"\x1b[31mhi\\there\r\n"
