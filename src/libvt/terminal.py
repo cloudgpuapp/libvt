@@ -1442,7 +1442,7 @@ def _unescape_osc_633(raw: str) -> str:
     while i < n:
         if raw[i] == "\\" and i + 1 < n:
             nxt = raw[i + 1]
-            if nxt == "x" and i + 3 < n:
+            if nxt in ("x", "X") and i + 3 < n:
                 hv = _parse_ascii_hex(raw[i + 2 : i + 4])
                 if hv is not None:
                     hex_buf.append(hv)
@@ -4562,7 +4562,7 @@ class Terminal:
         '/tmp/work'
         """
         self._before_mutate()
-        cleaned = raw_uri.strip()
+        cleaned = raw_uri if source == CwdSource.OSC_633_P else raw_uri.strip()
         if not cleaned or "\x00" in cleaned:
             self._cwd = ""
             self._cwd_uri = ""
@@ -4611,14 +4611,15 @@ class Terminal:
             decoded_path = os.fsdecode(raw_path)
         except UnicodeDecodeError:
             decoded_path = raw_path.decode("utf-8", errors="surrogateescape")
+        safe_path = sanitize_terminal_text(decoded_path)
         if raw_host in allowed_hosts:
-            self._cwd = decoded_path
+            self._cwd = safe_path
         else:
             self._cwd = ""
         self._emit_event(
             WorkingDirectoryChanged(
                 uri=safe_uri,
-                path=sanitize_terminal_text(decoded_path),
+                path=safe_path,
                 source=source,
             ),
         )
@@ -4977,7 +4978,9 @@ class Terminal:
                 nonce = _unescape_osc_633(nonce_raw) if sep_n and nonce_raw else None
                 self._emit_event(ShellCommandReported(command=command, nonce=nonce))
             elif subcmd == "P" and sep0:
-                prop_k, sep_eq, prop_v_raw = rest.partition("=")
+                prop_field, _, _ = rest.partition(";")
+                prop_k_raw, sep_eq, prop_v_raw = prop_field.partition("=")
+                prop_k = _unescape_osc_633(prop_k_raw)
                 if sep_eq and prop_k:
                     prop_v = _unescape_osc_633(prop_v_raw)
                     if prop_k == "Cwd":

@@ -303,18 +303,18 @@ def test_open_event_base_titles_cwd_sources_and_osc_633() -> None:
         TitleChanged(title="icon-s", target=TitleTarget.ICON),
     )
 
-    # CwdSource across OSC 7, OSC 9;9, and OSC 633;P;Cwd= (with \x3b escape).
+    # CwdSource across OSC 7, OSC 9;9, and OSC 633;P;Cwd= (with \X3b, \x20, & nonce).
     term.feed(
-        b"\x1b]7;file://localhost/tmp/one\x07"
+        b"\x1b]7;file://localhost/tmp/one%E2%80%AE\x07"
         b"\x1b]9;9;/tmp/two\x07"
-        b"\x1b]633;P;Cwd=/tmp/dir\\x3bthree\x07"
-        b"\x1b]633;P;IsWindows=False\x07"
+        b"\x1b]633;P;Cwd=/tmp/dir\\X3bthree\\x20;nonce-p\x07"
+        b"\x1b]633;P;IsWindows=False;nonce-w\x07"
     )
-    assert term.cwd == "/tmp/dir;three"
+    assert term.cwd == "/tmp/dir;three "
     assert term.drain_events() == (
         WorkingDirectoryChanged(
-            uri="file://localhost/tmp/one",
-            path="/tmp/one",
+            uri="file://localhost/tmp/one%E2%80%AE",
+            path="/tmp/one\\u202e",
             source=CwdSource.OSC_7,
         ),
         WorkingDirectoryChanged(
@@ -323,8 +323,8 @@ def test_open_event_base_titles_cwd_sources_and_osc_633() -> None:
             source=CwdSource.OSC_9_9,
         ),
         WorkingDirectoryChanged(
-            uri="/tmp/dir;three",
-            path="/tmp/dir;three",
+            uri="/tmp/dir;three ",
+            path="/tmp/dir;three ",
             source=CwdSource.OSC_633_P,
         ),
         ShellPropertyChanged(name="IsWindows", value="False"),
