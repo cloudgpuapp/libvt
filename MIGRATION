@@ -14,6 +14,37 @@ downstream projects (and `>=0.x,<0.y` once `0.1.0` is released).
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
+### `libvt.contrib.tmux` submodules and `from_tmux_capture` removal (#39)
+
+`tmux` profiles, `capture-pane` decoders, and `-CC` control-mode unescaping now
+live in decoupled {mod}`libvt.contrib.tmux.profile`,
+{mod}`libvt.contrib.tmux.capture`, and {mod}`libvt.contrib.tmux.control`
+submodules (re-exported lazily on {mod}`libvt.contrib.tmux`), and core
+{class}`~libvt.terminal.Terminal` / {class}`~libvt.terminal.Snapshot` no longer
+carry `from_tmux_capture` constructors:
+
+```python
+# Before
+from libvt import Profile, Snapshot, Terminal
+from libvt.tmux import build_tmux_capture_command, unescape_tmux_control_output
+
+prof = Profile.tmux("3.9")
+term = Terminal.from_tmux_capture(lines, metadata=meta)
+snap = Snapshot.from_tmux_capture(lines, metadata=meta)
+
+# After
+from libvt.contrib.tmux.capture import (
+    build_tmux_capture_command,
+    decode_tmux_capture,
+)
+from libvt.contrib.tmux.control import unescape_tmux_control_output
+from libvt.contrib.tmux.profile import tmux_profile
+
+prof = tmux_profile("3.9")
+res = decode_tmux_capture(lines, metadata=meta)
+term, snap = res.terminal, res.snapshot
+```
+
 ### Open `Event` hierarchy and `WindowRenamed` consolidation (#38)
 
 All event classes in {mod}`libvt.events` inherit from the open keyword-only

@@ -64,10 +64,10 @@ Mode-aware `KeyEvent`, `MouseEvent`, `PasteEvent`, and VT sequence `explain`.
 `SIXEL` and Kitty `APC G` `ImageMeta` and `ImagePlacement`.
 :::
 
-:::{grid-item-card} `libvt.tmux`
-:link: tmux
+:::{grid-item-card} `libvt.contrib.tmux`
+:link: contrib_tmux
 :link-type: doc
-`build_tmux_capture_command`, `decode_tmux_capture`, and `-CC` unescaping.
+Decoupled `tmux_profile`, `decode_tmux_capture`, and `-CC` unescaping submodules.
 :::
 
 ::::
@@ -114,7 +114,7 @@ status
 input
 codec
 graphics
-tmux
+contrib_tmux
 aio
 testing
 pytest_plugin

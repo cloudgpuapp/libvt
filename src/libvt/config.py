@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import enum
-import re
 import typing as t
 from dataclasses import dataclass
 
@@ -15,37 +14,6 @@ type Charset = t.Literal["B", "0", "A"]
 
 #: ``SIXEL`` cell-overwrite and rectangular-erase clipping policy.
 type SixelErasePolicy = t.Literal["cell_mask", "whole_image"]
-
-_TMUX_VERSION_RE = re.compile(
-    r"^\s*(?:tmux\s+)?(?:next-)?([0-9]{1,3})\.([0-9]{1,3})(?:[a-z]|-rc[0-9]{0,3})?\s*\Z",
-    re.ASCII,
-)
-
-
-def _parse_tmux_version(version: tuple[int, int] | str) -> tuple[int, int]:
-    """Parse ``version`` tuple or ``tmux -V`` string into ``(major, minor)``."""
-    if isinstance(version, tuple):
-        if len(version) != 2 or any(
-            isinstance(v, bool) or not isinstance(v, int) or not (0 <= v <= 999)
-            for v in version
-        ):
-            msg = (
-                f"invalid tmux version {repr(version)[:64]}; expected "
-                "(major, minor) ints in 0..999"
-            )
-            raise ValueError(msg)
-        return version
-    if not isinstance(version, str):
-        msg = f"invalid tmux version type {type(version).__name__}"
-        raise TypeError(msg)
-    m = _TMUX_VERSION_RE.match(version)
-    if m is None:
-        msg = (
-            f"invalid tmux version {version[:64]!r}; expected e.g. "
-            "'3.8a', 'next-3.9', or (3, 8)"
-        )
-        raise ValueError(msg)
-    return int(m.group(1)), int(m.group(2))
 
 
 class ColorScheme(enum.IntEnum):
@@ -302,75 +270,6 @@ class Profile:
     input: InputBehavior = InputBehavior()
     unicode: UnicodeBehavior = UnicodeBehavior()
 
-    @classmethod
-    def tmux(cls, version: tuple[int, int] | str = "3.8a") -> Profile:
-        """Build a version-specific ``tmux`` compatibility :class:`Profile`.
-
-        Parameters
-        ----------
-        version : tuple[int, int] | str
-            ``tmux`` release version string (``"3.8a"``, ``"next-3.9"``) or
-            ``(major, minor)`` tuple; requires ``>= (3, 3)``.
-
-        Returns
-        -------
-        Profile
-            Frozen pane compatibility profile matching ``tmux`` *version*.
-
-        Raises
-        ------
-        ValueError
-            If *version* cannot be parsed or precedes ``tmux 3.3``.
-
-        References
-        ----------
-        - `tmux/tmux input.c (3.8)
-          <https://github.com/tmux/tmux/blob/3.8/input.c#L1582-L1609>`__
-
-        Examples
-        --------
-        >>> from libvt.config import Profile
-        >>> Profile.tmux("3.8a").identity.xtversion
-        'tmux 3.8'
-        """
-        major, minor = _parse_tmux_version(version)
-        at_least_3_9 = (major, minor) >= (3, 9)
-        return cls(
-            identity=Identity(
-                name="tmux",
-                da1=b"\x1b[?1;2c",
-                da2=b"\x1b[>84;0;0c",
-                xtversion=f"tmux {major}.{minor}",
-                osc_7501_capabilities="?" if at_least_3_9 else "",
-            ),
-            queries=QueryBehavior(
-                decrqss_enabled=True,
-                xtgettcap_enabled=False,
-                kitty_keyboard_query_enabled=False,
-            ),
-            screen=ScreenBehavior(
-                pending_wrap_phantom_col=True,
-                ed3_clears_scrollback_on_alt=True,
-                ed2_scrolls_primary_to_history=True,
-                top_margin_scrolls_to_history=True,
-                hpr_vpr_enabled=False,
-                il_dl_resets_col=False,
-                rep_wraps=at_least_3_9,
-                decstr_enabled=False,
-                declrmm_enabled=False,
-                separate_alt_save_cursor=True,
-                ris_alt_screen=RisAltScreenBehavior.KEEP_ACTIVE_SCREEN,
-                allow_esc_k_title=True,
-                sixel_erase_policy="cell_mask" if at_least_3_9 else "whole_image",
-            ),
-            input=InputBehavior(
-                kitty_keyboard_enabled=False,
-            ),
-            unicode=UnicodeBehavior(
-                vs15_narrows_wide_emoji=False,
-            ),
-        )
-
 
 #: Default ``OSC 7`` ``file://`` hostnames accepted by
 #: :class:`~libvt.terminal.Terminal`.
@@ -508,14 +407,8 @@ class Limits:
 #: Default modern VT500 / ``Ghostty``-aligned terminal profile.
 DEFAULT_PROFILE: Profile = Profile()
 
-#: ``tmux 3.8a`` inner-pane compatibility profile.
-TMUX_PROFILE: Profile = Profile.tmux("3.8a")
-
 #: Default host security and query policy.
 DEFAULT_POLICY: Policy = Policy()
-
-#: Default policy for :func:`~libvt.tmux.decode_tmux_capture`.
-TMUX_CAPTURE_POLICY: Policy = Policy(allow_passthrough=False)
 
 #: Default memory and sequence-size ceilings.
 DEFAULT_LIMITS: Limits = Limits()
@@ -525,8 +418,6 @@ __all__ = [
     "DEFAULT_OSC7_HOSTS",
     "DEFAULT_POLICY",
     "DEFAULT_PROFILE",
-    "TMUX_CAPTURE_POLICY",
-    "TMUX_PROFILE",
     "AmbiguousWidth",
     "Charset",
     "ColorScheme",

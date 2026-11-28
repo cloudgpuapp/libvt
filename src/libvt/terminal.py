@@ -47,8 +47,6 @@ from libvt.config import (
     DEFAULT_OSC7_HOSTS,
     DEFAULT_POLICY,
     DEFAULT_PROFILE,
-    TMUX_CAPTURE_POLICY,
-    TMUX_PROFILE,
     Charset,
     Limits,
     Policy,
@@ -127,9 +125,6 @@ from libvt.style import (
     UnderlineStyle,
     _resolve_color_rgb,
 )
-
-if t.TYPE_CHECKING:
-    from libvt.tmux import CaptureInput, TmuxPaneMetadata
 
 # DEC Special Graphics ('0') mapping for 0x5F..0x7E (VT100 / xterm / tmux tty-acs.c).
 _DEC_SPECIAL_GRAPHICS = str.maketrans(
@@ -604,8 +599,8 @@ def _make_snapshot(
 class Snapshot:
     """Immutable point-in-time capture of terminal screen, history, and metadata.
 
-    Obtain instances via :meth:`Terminal.snapshot`, :attr:`Terminal.committed`,
-    or :meth:`Snapshot.from_tmux_capture`.
+    Obtain instances via :meth:`Terminal.snapshot` or
+    :attr:`Terminal.committed`.
 
     Attributes
     ----------
@@ -689,52 +684,6 @@ class Snapshot:
             msg = f"Snapshot is immutable; cannot assign {name!r}"
             raise AttributeError(msg)
         object.__setattr__(self, name, value)
-
-    @classmethod
-    def from_tmux_capture(
-        cls,
-        captured: CaptureInput,
-        *,
-        metadata: TmuxPaneMetadata | str | None = None,
-        rows: int = 24,
-        cols: int = 80,
-        scrollback: int | None = None,
-        flagged: bool = False,
-        trim_trailing: bool = False,
-        joined_capture: CaptureInput | None = None,
-        saved_primary_capture: CaptureInput | None = None,
-        saved_primary_flagged: bool | None = None,
-        saved_primary_trim_trailing: bool | None = None,
-        saved_primary_joined_capture: CaptureInput | None = None,
-        post_metadata: TmuxPaneMetadata | str | None = None,
-        profile: Profile = TMUX_PROFILE,
-        policy: Policy = TMUX_CAPTURE_POLICY,
-        limits: Limits = DEFAULT_LIMITS,
-    ) -> Snapshot:
-        """Decode ``tmux capture-pane`` output directly into a :class:`Snapshot`.
-
-        See :func:`~libvt.tmux.decode_tmux_capture` for parameter semantics.
-        """
-        from libvt.tmux import decode_tmux_capture
-
-        return decode_tmux_capture(
-            captured,
-            metadata=metadata,
-            rows=rows,
-            cols=cols,
-            scrollback=scrollback,
-            flagged=flagged,
-            trim_trailing=trim_trailing,
-            joined_capture=joined_capture,
-            saved_primary_capture=saved_primary_capture,
-            saved_primary_flagged=saved_primary_flagged,
-            saved_primary_trim_trailing=saved_primary_trim_trailing,
-            saved_primary_joined_capture=saved_primary_joined_capture,
-            post_metadata=post_metadata,
-            profile=profile,
-            policy=policy,
-            limits=limits,
-        ).snapshot
 
     @property
     def rows(self) -> int:
@@ -1738,52 +1687,6 @@ class Terminal:
             policy=policy,
             limits=limits,
         )
-
-    @classmethod
-    def from_tmux_capture(
-        cls,
-        captured: CaptureInput,
-        *,
-        metadata: TmuxPaneMetadata | str | None = None,
-        rows: int = 24,
-        cols: int = 80,
-        scrollback: int | None = None,
-        flagged: bool = False,
-        trim_trailing: bool = False,
-        joined_capture: CaptureInput | None = None,
-        saved_primary_capture: CaptureInput | None = None,
-        saved_primary_flagged: bool | None = None,
-        saved_primary_trim_trailing: bool | None = None,
-        saved_primary_joined_capture: CaptureInput | None = None,
-        post_metadata: TmuxPaneMetadata | str | None = None,
-        profile: Profile = TMUX_PROFILE,
-        policy: Policy = TMUX_CAPTURE_POLICY,
-        limits: Limits = DEFAULT_LIMITS,
-    ) -> Terminal:
-        """Reconstruct a live :class:`Terminal` from ``tmux capture-pane`` output.
-
-        See :func:`~libvt.tmux.decode_tmux_capture` for parameter semantics.
-        """
-        from libvt.tmux import decode_tmux_capture
-
-        return decode_tmux_capture(
-            captured,
-            metadata=metadata,
-            rows=rows,
-            cols=cols,
-            scrollback=scrollback,
-            flagged=flagged,
-            trim_trailing=trim_trailing,
-            joined_capture=joined_capture,
-            saved_primary_capture=saved_primary_capture,
-            saved_primary_flagged=saved_primary_flagged,
-            saved_primary_trim_trailing=saved_primary_trim_trailing,
-            saved_primary_joined_capture=saved_primary_joined_capture,
-            post_metadata=post_metadata,
-            profile=profile,
-            policy=policy,
-            limits=limits,
-        ).terminal
 
     @property
     def rows(self) -> int:
