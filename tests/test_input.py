@@ -359,3 +359,74 @@ def test_xtsave_xtrestore_decarm_8_decnkm_66_decbkm_67_and_mouse_tracker() -> No
     term.feed(b"\x1b[?1003h")
     assert tracker.filter_event(drag_next, modes=term.modes) == drag_next
     assert tracker.filter_event(drag_next, modes=term.modes) == drag_next
+
+
+def test_kitty_report_alternate_keys_and_associated_text() -> None:
+    """``REPORT_ALTERNATE_KEYS`` (``4``) and ``REPORT_ASSOCIATED_TEXT`` (``16``)."""
+    assert (
+        int(KittyKeyboardFlags.DISAMBIGUATE),
+        int(KittyKeyboardFlags.REPORT_EVENT_TYPES),
+        int(KittyKeyboardFlags.REPORT_ALTERNATE_KEYS),
+        int(KittyKeyboardFlags.REPORT_ALL_KEYS),
+        int(KittyKeyboardFlags.REPORT_ASSOCIATED_TEXT),
+    ) == (1, 2, 4, 8, 16)
+
+    term = libvt.Terminal(rows=4, cols=20)
+    # Standalone >4u or >16u never promotes legacy keys to CSI u without 1 or 8:
+    for standalone_flag in (b"\x1b[>4u", b"\x1b[>16u"):
+        term.feed(standalone_flag)
+        assert term.encode(KeyEvent.parse("ctrl+a")) == b"\x01"
+        assert term.encode(KeyEvent.parse("a")) == b"a"
+        assert term.encode(KeyEvent.parse("shift+1")) == b"!"
+        term.feed(b"\x1b[<1u")
+
+    # DISAMBIGUATE | REPORT_ALTERNATE_KEYS (1 | 4 = 5):
+    term.feed(b"\x1b[>5u")
+    assert term.encode(KeyEvent.parse("ctrl+shift+a")) == b"\x1b[97:65;6u"
+    assert term.encode(KeyEvent.parse("ctrl+shift+1")) == b"\x1b[49:33;6u"
+    assert term.encode(KeyEvent.parse("shift+1")) == b"!"
+    assert (
+        term.encode(KeyEvent("a", modifiers=KeyMod.CTRL, shifted_key="A"))
+        == b"\x1b[97;5u"
+    )
+    # Non-Latin layout key with base_key only (::base) and shifted+base (:shifted:base):
+    cyr_ctrl = KeyEvent(key="\u0441", modifiers=KeyMod.CTRL, base_key="c")
+    assert term.encode(cyr_ctrl) == b"\x1b[1089::99;5u"
+    cyr_cs = KeyEvent(
+        key="\u0441",
+        modifiers=KeyMod.CTRL | KeyMod.SHIFT,
+        shifted_key="\u0421",
+        base_key="c",
+    )
+    assert term.encode(cyr_cs) == b"\x1b[1089:1057:99;6u"
+    term.feed(b"\x1b[<1u")
+
+    # All 5 flags (31): associated text on PRESS/REPEAT, omitted on RELEASE & controls.
+    term.feed(b"\x1b[>31u")
+    assert term.encode(KeyEvent.parse("a")) == b"\x1b[97;;97u"
+    assert term.encode(KeyEvent.parse("shift+j")) == b"\x1b[106:74;2;74u"
+    assert term.encode(KeyEvent.parse("shift+1")) == b"\x1b[49:33;2;33u"
+    assert (
+        term.encode(KeyEvent.parse("shift+j", action=KeyAction.RELEASE))
+        == b"\x1b[106:74;2:3u"
+    )
+    assert (
+        term.encode(KeyEvent.parse("a", action=KeyAction.REPEAT)) == b"\x1b[97;1:2;97u"
+    )
+    assert term.encode(KeyEvent(key="kp_1")) == b"\x1b[57400;;49u"
+    assert term.encode(KeyEvent.parse("enter")) == b"\x1b[13u"
+    assert term.encode(KeyEvent.parse("up")) == b"\x1b[A"
+    assert term.encode(KeyEvent.parse("up", action=KeyAction.RELEASE)) == b"\x1b[1;1:3A"
+    assert term.encode(KeyEvent.parse("delete")) == b"\x1b[3~"
+    assert term.encode(KeyEvent.parse("ctrl+a")) == b"\x1b[97;5u"
+    # Multi-codepoint IME/composed text strips C0, DEL, C1, and lone surrogates:
+    composed = KeyEvent(
+        key="e",
+        modifiers=KeyMod.ALT,
+        text="é\x07\x7f\x9b\ud800!",
+        shifted_key="\ud800",
+    )
+    assert term.encode(composed) == b"\x1b[101;3;233:33u"
+
+    with pytest.raises(ValueError, match="single character"):
+        KeyEvent(key="a", shifted_key="ab")

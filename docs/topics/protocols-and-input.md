@@ -89,7 +89,11 @@ consult `DECCKM`, mouse modes (`?9`, `?1000`, `?1002`, `?1003`, `?1006`,
 `?1007` {attr}`~libvt.modes.Mode.ALTERNATE_SCROLL`, and `?1016` pixel SGR),
 focus reporting (`?1004`), bracketed paste (`?2004`), `XTMODKEYS`
 (`CSI > 4 ; pv m` via {attr}`~libvt.terminal.Terminal.modify_other_keys`), and
-the active screen's {class}`~libvt.input.KittyKeyboardStack`:
+the active screen's {class}`~libvt.input.KittyKeyboardStack` (including
+{attr}`~libvt.input.KittyKeyboardFlags.REPORT_ALTERNATE_KEYS` shifted/base-layout
+subparameters and
+{attr}`~libvt.input.KittyKeyboardFlags.REPORT_ASSOCIATED_TEXT` UTF-32 text
+codepoints):
 
 ```python
 >>> from libvt.input import KeyEvent
@@ -100,6 +104,9 @@ b'\x1bOA'
 >>> term.feed(b"\x1b[>4;2m")
 >>> term.encode(KeyEvent.parse("ctrl+;"))
 b'\x1b[27;5;59~'
+>>> term.feed(b"\x1b[>5u")
+>>> term.encode(KeyEvent.parse("ctrl+shift+1"))
+b'\x1b[49:33;6u'
 ```
 
 ## Paste encoding

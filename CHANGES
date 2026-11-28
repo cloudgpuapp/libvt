@@ -140,6 +140,17 @@ prof = Profile(
 
 ### What's new
 
+#### Kitty alternate keys and associated text (#30)
+
+{class}`~libvt.input.KeyEvent` adds optional single-character
+{attr}`~libvt.input.KeyEvent.shifted_key` and
+{attr}`~libvt.input.KeyEvent.base_key` fields (with US-ASCII shifted keys
+populated by {meth}`~libvt.input.KeyEvent.parse`), and
+{func}`~libvt.input.encode_input` formats Kitty keyboard protocol flags
+{attr}`~libvt.input.KittyKeyboardFlags.REPORT_ALTERNATE_KEYS` (`4`) and
+{attr}`~libvt.input.KittyKeyboardFlags.REPORT_ASSOCIATED_TEXT` (`16`) into
+`CSI key[:shifted[:base]] ; [mods[:event]] ; [text-codepoints] u` sequences.
+
 #### `PyPy 3.12` CI certification and `TerminalTimeoutError` reduction fix (#32)
 
 {exc}`~libvt.exc.TerminalTimeoutError` preserves `errno`, `strerror`, and
