@@ -1,4 +1,4 @@
-"""Tests for ``libvt.tmux`` ``capture-pane`` reconstruction and ``-CC`` unescape."""
+"""Tests for ``libvt.contrib.tmux`` capture reconstruction and ``-CC`` unescape."""
 
 from __future__ import annotations
 
@@ -10,21 +10,31 @@ import zlib
 import pytest
 
 import libvt
-from libvt.modes import Mode
-from libvt.style import AnsiColor, IndexedColor
-from libvt.tmux import (
+from libvt.contrib.tmux import (
     TMUX_METADATA_FORMAT,
     TmuxLineFlags,
     TmuxPaneMetadata,
     build_tmux_capture_command,
     decode_tmux_capture,
     parse_flagged_line,
+    tmux_profile,
     unescape_tmux_control_output,
 )
+from libvt.modes import Mode
+from libvt.style import AnsiColor, IndexedColor
 
 
 def test_control_mode_unescape_and_metadata_format_parsing() -> None:
     """``unescape_tmux_control_output`` and ``TmuxPaneMetadata`` handle tmux quirks."""
+    assert not hasattr(libvt.Terminal, "from_tmux_capture")
+    assert not hasattr(libvt.Snapshot, "from_tmux_capture")
+    assert not hasattr(libvt.Profile, "tmux")
+    assert (
+        tmux_profile("3.8a", sixel=True, clipboard=True).identity.da1
+        == b"\x1b[?1;2;4;52c"
+    )
+    assert tmux_profile("3.8a").identity.da1 == b"\x1b[?1;2c"
+
     assert unescape_tmux_control_output(r"\033[31mhi\134there\015\012") == (
         b"\x1b[31mhi\\there\r\n"
     )
@@ -52,7 +62,7 @@ def test_control_mode_unescape_and_metadata_format_parsing() -> None:
         parsed_meta.synchronized,
     ) == (True, True, True, True)
 
-    sync_term = libvt.Terminal.from_tmux_capture(["HOLD_LIN", "", ""], metadata=raw_fmt)
+    sync_term = decode_tmux_capture(["HOLD_LIN", "", ""], metadata=raw_fmt).terminal
     sync_term.feed(b"\x1b[1;1HDIRTY")
     assert sync_term.committed[0].text == "HOLD_LIN"
     sync_term.feed(b"\x1b[?2026l")
@@ -62,7 +72,7 @@ def test_control_mode_unescape_and_metadata_format_parsing() -> None:
 def test_capture_decoder_acs_tabs_joined_wraps_and_prompt_zones() -> None:
     """``decode_tmux_capture`` reconstructs ACS, tabs, ``-J`` wraps, and zones."""
     cjk_meta = TmuxPaneMetadata(cols=4, rows=6, history_size=2)
-    cjk_term = libvt.Terminal.from_tmux_capture(
+    cjk_term = decode_tmux_capture(
         [
             "\x0elqqk\x0f",
             "\x1b[5:3mH1\x1b[0m",
@@ -82,7 +92,7 @@ def test_capture_decoder_acs_tabs_joined_wraps_and_prompt_zones() -> None:
             "ab 中文",
             "abc 中文",
         ],
-    )
+    ).terminal
     assert [r.text for r in cjk_term.history] == ["┌──┐", "H1"]
     assert cjk_term.history[1][0].style.overline is True
     assert cjk_term.history[1][0].style.blink is False
@@ -103,12 +113,12 @@ def test_capture_decoder_acs_tabs_joined_wraps_and_prompt_zones() -> None:
     assert [r.text for r in stripped_res.snapshot.history] == ["H0"]
     assert stripped_res.snapshot.lines == ("   X", "", "")
 
-    pz_snap = libvt.Snapshot.from_tmux_capture(
+    pz_snap = decode_tmux_capture(
         ["P H0", "P H1", "- V0", "O V1", "- V2", "- V3", "- V4"],
         metadata=TmuxPaneMetadata(cols=4, rows=5, history_size=2),
         scrollback=1,
         flagged=True,
-    )
+    ).snapshot
     assert [
         (z.abs_row, pz_snap.viewport_row(z.abs_row), z.kind.value)
         for z in pz_snap.prompt_zones
@@ -340,7 +350,7 @@ def test_capture_overline_scoping_ntf_wraps_and_command_bundle() -> None:
     assert trunc_rgb.snapshot.active_is_alt is False
 
     meta4 = TmuxPaneMetadata(cols=4, rows=8)
-    ntf_term = libvt.Terminal.from_tmux_capture(
+    ntf_term = decode_tmux_capture(
         [
             "W abc",
             "X 中文",
@@ -354,25 +364,25 @@ def test_capture_overline_scoping_ntf_wraps_and_command_bundle() -> None:
         metadata=meta4,
         flagged=True,
         trim_trailing=True,
-    )
+    ).terminal
     ntf_term.resize(rows=8, cols=8)
     assert ntf_term.lines[:4] == ("abc中文", "abc 中文", "ab 中文", "hi  ")
 
-    trail_term = libvt.Terminal.from_tmux_capture(
+    trail_term = decode_tmux_capture(
         ["- hi  ", "- "],
         metadata=TmuxPaneMetadata(cols=4, rows=2),
         flagged=True,
         trim_trailing=True,
-    )
+    ).terminal
     trail_term.resize(rows=2, cols=3)
     assert (trail_term[0].text, trail_term[0].wrapped) == ("hi ", True)
 
-    nt_joined = libvt.Terminal.from_tmux_capture(
+    nt_joined = decode_tmux_capture(
         ["abcdefghi", "中      X"],
         metadata=TmuxPaneMetadata(cols=10, rows=2),
         trim_trailing=True,
         joined_capture=["abcdefghi中\tX"],
-    )
+    ).terminal
     nt_joined.resize(rows=2, cols=20)
     assert nt_joined.lines == ("abcdefghi中      X", "")
 
@@ -406,9 +416,9 @@ def test_capture_overline_scoping_ntf_wraps_and_command_bundle() -> None:
     with pytest.raises(ValueError, match="invalid tmux capture-pane -F"):
         parse_flagged_line("-\n rest")
     with pytest.raises(ValueError, match="invalid tmux version"):
-        libvt.Profile.tmux((True, 8))
+        tmux_profile((True, 8))
     with pytest.raises(ValueError, match="invalid tmux version"):
-        libvt.Profile.tmux("9999.0")
+        tmux_profile("9999.0")
 
     clamped_meta = TmuxPaneMetadata.from_format_line("2147483647\t2147483647")
     assert (clamped_meta.cols, clamped_meta.rows) == (10_000, 10_000)

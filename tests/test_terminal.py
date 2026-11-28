@@ -14,7 +14,6 @@ import pytest
 import libvt
 from libvt.config import (
     DEFAULT_PROFILE,
-    TMUX_PROFILE,
     Identity,
     InputBehavior,
     Policy,
@@ -25,6 +24,8 @@ from libvt.config import (
     SixelErasePolicy,
     UnicodeBehavior,
 )
+from libvt.contrib.tmux.capture import decode_tmux_capture
+from libvt.contrib.tmux.profile import TMUX_PROFILE, tmux_profile
 from libvt.events import RenderHoldChanged, ScreenErased
 from libvt.exc import ProtocolError
 from libvt.modes import Mode
@@ -40,7 +41,7 @@ from libvt.terminal import OutputFormat, ResyncReason, StopOn
 
 
 class TmuxVersionCase(t.NamedTuple):
-    """Typed version-parsing scenario for :meth:`Profile.tmux`."""
+    """Typed version-parsing scenario for :func:`tmux_profile`."""
 
     test_id: str
     version: str
@@ -62,8 +63,8 @@ TMUX_VERSION_CASES: list[TmuxVersionCase] = [
     ids=[c.test_id for c in TMUX_VERSION_CASES],
 )
 def test_tmux_profile_version_matrix(case: TmuxVersionCase) -> None:
-    """``Profile.tmux`` gates ``REP`` wrap and ``SIXEL`` erase policy by version."""
-    prof = Profile.tmux(case.version)
+    """``tmux_profile`` gates ``REP`` wrap and ``SIXEL`` erase policy by version."""
+    prof = tmux_profile(case.version)
     assert prof.screen.rep_wraps is case.rep_wraps
     assert prof.screen.sixel_erase_policy == case.sixel_erase_policy
     term = libvt.Terminal(rows=2, cols=5, profile=prof)
@@ -612,14 +613,14 @@ def test_bce_strips_hyperlink_su_history_and_vt_formatter_roundtrip() -> None:
 
     # Formatter(OutputFormat.VT) round-trips IRM / DECOM / DECLRMM / ?7l / ?25l /
     # ?2027l / DECSCUSR and short wrapped=True rows from tmux -T.
-    src_t = libvt.Terminal.from_tmux_capture(
+    src_t = decode_tmux_capture(
         ["W ab", "- GH", "- "],
         rows=3,
         cols=6,
         flagged=True,
         trim_trailing=True,
         profile=DEFAULT_PROFILE,
-    )
+    ).terminal
     assert src_t.screen._rows[0].used == 2
     src_t.feed(
         b"\x1b[2;3H\x1b[42m\x1b[2X\x1b[0m"
@@ -647,16 +648,16 @@ def test_bce_strips_hyperlink_su_history_and_vt_formatter_roundtrip() -> None:
     assert (flag_dst[0, 1].text, flag_dst[0, 2].text) == ("🇸", "X")
 
     # Bottom-row wrapped=True from tmux capture preserves penultimate wrap & BCE.
-    s_bot1 = libvt.Snapshot.from_tmux_capture(
+    s_bot1 = decode_tmux_capture(
         ["W abcdef", "W "], rows=2, cols=6, flagged=True, trim_trailing=True
-    )
+    ).snapshot
     d_bot1 = libvt.Terminal(rows=2, cols=6)
     d_bot1.feed_str(s_bot1.format(OutputFormat.VT))
     assert d_bot1[0].wrapped is True
 
-    t_bot2 = libvt.Terminal.from_tmux_capture(
+    t_bot2 = decode_tmux_capture(
         ["- abcdef", "W ab"], rows=2, cols=6, flagged=True, trim_trailing=True
-    )
+    ).terminal
     t_bot2.feed(b"\x1b[2;3H\x1b[42m\x1b[3X\x1b[0m")
     d_bot2 = libvt.Terminal(rows=2, cols=6)
     d_bot2.feed_str(t_bot2.snapshot().format(OutputFormat.VT))

@@ -14,10 +14,11 @@ bytes. The caller provides incoming data, retrieves queued replies with
 {meth}`~libvt.terminal.Terminal.drain_replies`, and decides when to read or
 write the transport (a sans-I/O boundary).
 
-Importing `libvt` loads the emulation, input, formatting, and `tmux` modules.
-{mod}`libvt.aio`, {mod}`libvt.testing`, and {mod}`libvt.pytest_plugin` are
-imported separately when used, and POSIX `pty` / `termios` modules are loaded
-inside {func}`~libvt.aio.open_pty`.
+Importing `libvt` loads core emulation, input, and formatting modules while
+keeping optional integrations under `libvt.contrib`. {mod}`libvt.aio`,
+{mod}`libvt.testing`, and {mod}`libvt.pytest_plugin` are imported separately
+when used, and POSIX `pty` / `termios` modules are loaded inside
+{func}`~libvt.aio.open_pty`.
 
 ## Configuration
 
@@ -28,10 +29,11 @@ data:
 
 ```python
 >>> import libvt
+>>> from libvt.contrib.tmux.profile import TMUX_PROFILE
 >>> term = libvt.Terminal(
 ...     rows=3,
 ...     cols=5,
-...     profile=libvt.TMUX_PROFILE,
+...     profile=TMUX_PROFILE,
 ...     policy=libvt.Policy(strict=False),
 ...     limits=libvt.Limits(max_osc_bytes=8192),
 ... )

@@ -90,8 +90,8 @@ wide-character column alignment, and cursor coordinates in tests:
 - Run terminal programs on POSIX PTYs or connect to `asyncio` streams.
 
 Read `tmux` captures as screen cells and decode control-mode output with
-[`libvt.tmux`](https://libvt.git-pull.com/api/tmux/). Full guides and API
-reference are at [libvt.git-pull.com](https://libvt.git-pull.com/).
+[`libvt.contrib.tmux`](https://libvt.git-pull.com/api/contrib_tmux/). Full
+guides and API reference are at [libvt.git-pull.com](https://libvt.git-pull.com/).
 
 ## License
 

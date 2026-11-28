@@ -8,6 +8,28 @@ _Notes on the upcoming release will go here._
 
 ### Breaking changes
 
+#### Decoupled `libvt.contrib.tmux` submodules and core `tmux` removal (#39)
+
+`libvt.tmux`, `Terminal.from_tmux_capture()`, `Snapshot.from_tmux_capture()`,
+`Profile.tmux()`, `TMUX_PROFILE`, and `TMUX_CAPTURE_POLICY` move into
+decoupled {mod}`libvt.contrib.tmux` submodules
+({mod}`libvt.contrib.tmux.profile`, {mod}`libvt.contrib.tmux.capture`, and
+{mod}`libvt.contrib.tmux.control`) with {func}`~libvt.contrib.tmux.profile.tmux_profile`
+accepting `sixel` and `clipboard` `DA1` flags:
+
+```python
+# Before
+from libvt import TMUX_PROFILE, Terminal
+
+term = Terminal.from_tmux_capture(lines, metadata=meta)
+
+# After
+from libvt.contrib.tmux.capture import decode_tmux_capture
+from libvt.contrib.tmux.profile import TMUX_PROFILE, tmux_profile
+
+term = decode_tmux_capture(lines, metadata=meta).terminal
+```
+
 #### Open `Event` base class and consolidated `TitleChanged` (#38)
 
 {class}`~libvt.events.Event` is now an open keyword-only base class

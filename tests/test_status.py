@@ -11,6 +11,7 @@ import pytest
 import libvt
 import libvt.events as vt_events
 from libvt.config import Limits, Policy, Profile, QueryBehavior
+from libvt.contrib.tmux.profile import TMUX_PROFILE
 from libvt.events import (
     Bell,
     ClipboardWrite,
@@ -236,7 +237,7 @@ def test_osc_133_osc_7_osc_52_queries_and_tmux_passthrough() -> None:
     tmux_term = libvt.Terminal(
         rows=3,
         cols=20,
-        profile=libvt.TMUX_PROFILE,
+        profile=TMUX_PROFILE,
         policy=Policy(strict=True),
         record_events=True,
     )

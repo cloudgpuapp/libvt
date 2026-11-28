@@ -25,7 +25,8 @@ from libvt._ucd import (
     segment_graphemes,
     ucd_lookup,
 )
-from libvt.config import DEFAULT_PROFILE, TMUX_PROFILE, Profile, UnicodeBehavior
+from libvt.config import DEFAULT_PROFILE, Profile, UnicodeBehavior
+from libvt.contrib.tmux.profile import TMUX_PROFILE
 from libvt.style import AnsiColor, Hyperlink, RgbColor, UnderlineStyle
 
 EXPECTED_EXPANDED_UCD_SHA256 = (

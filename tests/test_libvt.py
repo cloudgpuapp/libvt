@@ -64,8 +64,8 @@ def test_top_level_render_strip_and_unicode_helpers() -> None:
 def test_public_dataclass_attributes_documented() -> None:
     """Every public dataclass documents all public fields under ``Attributes``."""
     missing: list[str] = []
-    for modinfo in pkgutil.iter_modules(libvt.__path__, "libvt."):
-        if modinfo.name.startswith("libvt._"):
+    for modinfo in pkgutil.walk_packages(libvt.__path__, "libvt."):
+        if any(part.startswith("_") for part in modinfo.name.split(".")):
             continue
         mod = importlib.import_module(modinfo.name)
         for cls_name, cls_obj in inspect.getmembers(mod, inspect.isclass):
@@ -80,6 +80,42 @@ def test_public_dataclass_attributes_documented() -> None:
                 if not re.search(rf"^\s*{re.escape(fld.name)}\s*:", doc, re.MULTILINE):
                     missing.append(f"{modinfo.name}.{cls_name}.{fld.name}")
     assert missing == []
+
+
+def test_contrib_tmux_decoupling_and_core_isolation() -> None:
+    """Core never imports ``contrib``, and ``contrib.tmux`` submodules stay isolated."""
+    core_script = (
+        "import importlib, pkgutil, sys, libvt; "
+        "mods = [m.name for m in pkgutil.iter_modules(libvt.__path__, 'libvt.') "
+        "if not m.name.startswith(('libvt._', 'libvt.contrib')) "
+        "and m.name != 'libvt.__main__']; "
+        "[importlib.import_module(m) for m in mods]; "
+        "leaked = [k for k in sys.modules if k.startswith('libvt.contrib')]; "
+        "assert not leaked, leaked"
+    )
+    profile_script = (
+        "import sys, libvt.contrib.tmux.profile; "
+        "assert 'libvt.contrib.tmux.capture' not in sys.modules; "
+        "assert 'libvt.contrib.tmux.control' not in sys.modules"
+    )
+    control_script = (
+        "import sys, libvt.contrib.tmux.control; "
+        "assert 'libvt.contrib.tmux.profile' not in sys.modules; "
+        "assert 'libvt.contrib.tmux.capture' not in sys.modules"
+    )
+    capture_script = (
+        "import sys, libvt.contrib.tmux.capture; "
+        "assert 'libvt.contrib.tmux.profile' in sys.modules; "
+        "assert 'libvt.contrib.tmux.control' not in sys.modules"
+    )
+    for snippet in (core_script, profile_script, control_script, capture_script):
+        proc = subprocess.run(
+            (sys.executable, "-c", snippet),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
 
 
 def test_cross_platform_classifiers_and_ci_workflows() -> None:

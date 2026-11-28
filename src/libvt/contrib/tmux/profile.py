@@ -1,0 +1,147 @@
+"""``tmux`` inner-pane compatibility profiles and capture policies."""
+
+from __future__ import annotations
+
+import re
+
+from libvt.config import (
+    Identity,
+    InputBehavior,
+    Policy,
+    Profile,
+    QueryBehavior,
+    RisAltScreenBehavior,
+    ScreenBehavior,
+    UnicodeBehavior,
+)
+
+_TMUX_VERSION_RE = re.compile(
+    r"^\s*(?:tmux\s+)?(?:next-)?([0-9]{1,3})\.([0-9]{1,3})(?:[a-z]|-rc[0-9]{0,3})?\s*\Z",
+    re.ASCII,
+)
+
+
+def parse_tmux_version(version: tuple[int, int] | str) -> tuple[int, int]:
+    """Parse *version* tuple or ``tmux -V`` string into ``(major, minor)``.
+
+    Parameters
+    ----------
+    version : tuple[int, int] | str
+        Two-int ``(major, minor)`` tuple or ``tmux -V`` string (such as
+        ``"3.8a"``, ``"tmux 3.8-rc3"``, or ``"next-3.9"``).
+
+    Returns
+    -------
+    tuple[int, int]
+        Parsed ``(major, minor)`` version integers in ``0..999``.
+
+    Raises
+    ------
+    TypeError
+        If *version* is neither a ``tuple`` nor a ``str``.
+    ValueError
+        If *version* does not match a valid ``(major, minor)`` pair.
+    """
+    if isinstance(version, tuple):
+        if len(version) != 2 or any(
+            isinstance(v, bool) or not isinstance(v, int) or not (0 <= v <= 999)
+            for v in version
+        ):
+            msg = (
+                f"invalid tmux version {repr(version)[:64]}; expected "
+                "(major, minor) ints in 0..999"
+            )
+            raise ValueError(msg)
+        return version
+    if not isinstance(version, str):
+        msg = f"invalid tmux version type {type(version).__name__}"
+        raise TypeError(msg)
+    m = _TMUX_VERSION_RE.match(version)
+    if m is None:
+        msg = (
+            f"invalid tmux version {version[:64]!r}; expected e.g. "
+            "'3.8a', 'next-3.9', or (3, 8)"
+        )
+        raise ValueError(msg)
+    return int(m.group(1)), int(m.group(2))
+
+
+def tmux_profile(
+    version: tuple[int, int] | str = "3.8a",
+    *,
+    sixel: bool = False,
+    clipboard: bool = False,
+) -> Profile:
+    """Build a version-specific ``tmux`` inner-pane :class:`~libvt.config.Profile`.
+
+    Parameters
+    ----------
+    version : tuple[int, int] | str
+        Target ``tmux`` version string or ``(major, minor)`` tuple.
+    sixel : bool
+        Advertise ``;4`` in ``DA1`` (``tmux`` built with ``SIXEL`` support).
+    clipboard : bool
+        Advertise ``;52`` in ``DA1`` (``tmux`` ``set-clipboard`` enabled).
+
+    Returns
+    -------
+    Profile
+        Frozen capability profile matching ``tmux`` inner-pane emulation.
+    """
+    major, minor = parse_tmux_version(version)
+    at_least_3_9 = (major, minor) >= (3, 9)
+    da1_attrs = ["1", "2"]
+    if sixel:
+        da1_attrs.append("4")
+    if clipboard:
+        da1_attrs.append("52")
+    da1 = f"\x1b[?{';'.join(da1_attrs)}c".encode("ascii")
+    return Profile(
+        identity=Identity(
+            name="tmux",
+            da1=da1,
+            da2=b"\x1b[>84;0;0c",
+            xtversion=f"tmux {major}.{minor}",
+            osc_7501_capabilities="?" if at_least_3_9 else "",
+        ),
+        queries=QueryBehavior(
+            decrqss_enabled=True,
+            xtgettcap_enabled=False,
+            kitty_keyboard_query_enabled=False,
+        ),
+        screen=ScreenBehavior(
+            pending_wrap_phantom_col=True,
+            ed3_clears_scrollback_on_alt=True,
+            ed2_scrolls_primary_to_history=True,
+            top_margin_scrolls_to_history=True,
+            hpr_vpr_enabled=False,
+            il_dl_resets_col=False,
+            rep_wraps=at_least_3_9,
+            decstr_enabled=False,
+            declrmm_enabled=False,
+            separate_alt_save_cursor=True,
+            ris_alt_screen=RisAltScreenBehavior.KEEP_ACTIVE_SCREEN,
+            allow_esc_k_title=True,
+            sixel_erase_policy="cell_mask" if at_least_3_9 else "whole_image",
+        ),
+        input=InputBehavior(
+            kitty_keyboard_enabled=False,
+        ),
+        unicode=UnicodeBehavior(
+            vs15_narrows_wide_emoji=False,
+        ),
+    )
+
+
+#: Default ``tmux 3.8a`` inner-pane compatibility profile.
+TMUX_PROFILE: Profile = tmux_profile("3.8a")
+
+#: Default policy for :func:`~libvt.contrib.tmux.capture.decode_tmux_capture`.
+TMUX_CAPTURE_POLICY: Policy = Policy(allow_passthrough=False)
+
+__all__ = [
+    "TMUX_CAPTURE_POLICY",
+    "TMUX_PROFILE",
+    "parse_tmux_version",
+    "tmux_profile",
+]

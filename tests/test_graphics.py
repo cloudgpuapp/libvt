@@ -11,7 +11,7 @@ import zlib
 import pytest
 
 import libvt
-from libvt.config import Profile
+from libvt.contrib.tmux.profile import tmux_profile
 from libvt.events import KittyGraphic
 from libvt.graphics import GraphicsProtocol, ZLayer
 
@@ -147,7 +147,7 @@ def test_scroll_before_place_sixel_erase_policies_and_event_immutability() -> No
     assert as_snap.viewport_row(as_snap.placements[0].abs_row) == 0
 
     decstbm_sx = libvt.Terminal(
-        rows=6, cols=10, scrollback=10, profile=Profile.tmux("next-3.9")
+        rows=6, cols=10, scrollback=10, profile=tmux_profile("next-3.9")
     )
     decstbm_sx.feed(b'\x1b[3;1H\x1bPq"1;1;20;64#0~\x1b\\\x1b[1;4r\x1b[4;1H\n\n')
     ds_snap = decstbm_sx.snapshot()
@@ -157,7 +157,7 @@ def test_scroll_before_place_sixel_erase_policies_and_event_immutability() -> No
 
     # Spanning scrollback + DECSTBM top==0 preserves viewport/history visibility.
     span_sx = libvt.Terminal(
-        rows=6, cols=10, scrollback=10, profile=Profile.tmux("next-3.9")
+        rows=6, cols=10, scrollback=10, profile=tmux_profile("next-3.9")
     )
     span_sx.feed(b'\x1b[1;4r\x1b[4;1H\x1bPq"1;1;16;80#0!16~\x1b\\\n')
     span_snap = span_sx.snapshot()
@@ -166,7 +166,7 @@ def test_scroll_before_place_sixel_erase_policies_and_event_immutability() -> No
 
     # Placement inside DECSTBM 1;4r scrolls into scrollback instead of clipping.
     hist_sx = libvt.Terminal(
-        rows=6, cols=10, scrollback=10, profile=Profile.tmux("next-3.9")
+        rows=6, cols=10, scrollback=10, profile=tmux_profile("next-3.9")
     )
     hist_sx.feed(
         b'\x1b[1;4r\x1b[1;1HROW0\r\nROW1\x1b[1;1H\x1bPq"1;1;16;32#0!16~\x1b\\\x1b[4;1H\n\n'
@@ -233,7 +233,7 @@ def test_scroll_before_place_sixel_erase_policies_and_event_immutability() -> No
     assert [p.virtual for p in rel_term.placements] == [True]
 
     # Width shrink clips SIXEL cols/mask; height shrink clips bottom placements/zones.
-    shrink_sx = libvt.Terminal(rows=4, cols=10, profile=Profile.tmux("next-3.9"))
+    shrink_sx = libvt.Terminal(rows=4, cols=10, profile=tmux_profile("next-3.9"))
     shrink_sx.feed(b'\x1bPq"1;1;48;16#0!48~\x1b\\')
     shrink_sx.resize(rows=4, cols=3)
     assert shrink_sx.placements[0].cols == 3
@@ -250,7 +250,7 @@ def test_scroll_before_place_sixel_erase_policies_and_event_immutability() -> No
     assert bot_crop.prompt_zones == ()
 
     tall_evict = libvt.Terminal(
-        rows=4, cols=6, scrollback=2, profile=Profile.tmux("next-3.9")
+        rows=4, cols=6, scrollback=2, profile=tmux_profile("next-3.9")
     )
     tall_evict.feed(
         b'\x1b[1;1H\x1bPq"1;1;16;64#0!16~\x1b\\\x1b[1;1H0123456789AB\x1b[4;1H\n\n'
@@ -262,7 +262,7 @@ def test_scroll_before_place_sixel_erase_policies_and_event_immutability() -> No
 
     # ED 3 clips straddling placements at scrolled_total; Kitty P= rejects SIXEL IDs.
     ed3_sx = libvt.Terminal(
-        rows=4, cols=6, scrollback=2, profile=Profile.tmux("next-3.9")
+        rows=4, cols=6, scrollback=2, profile=tmux_profile("next-3.9")
     )
     ed3_sx.feed(b'\x1b[1;1H\x1bPq"1;1;16;64#0!16~\x1b\\\x1b[4;1H\n\x1b[3J')
     ed3_snap = ed3_sx.snapshot()
@@ -278,7 +278,7 @@ def test_scroll_before_place_sixel_erase_policies_and_event_immutability() -> No
     assert b"ENOPARENT" in ed3_sx.drain_replies()
 
     sixel_seq = b'\x1bP0;1;0q"1;1;16;32#0!16~-#0!16~-#0!16~-#0!16~-#0!16~\x1b\\'
-    vt_sixel = libvt.Terminal(rows=6, cols=10, profile=Profile.tmux("next-3.9"))
+    vt_sixel = libvt.Terminal(rows=6, cols=10, profile=tmux_profile("next-3.9"))
     vt_sixel.feed(sixel_seq)
     assert (vt_sixel.placements[0].rows, vt_sixel.cursor.row) == (2, 2)
     vt_sixel.feed(b"\x1b[1;1HX")
@@ -291,7 +291,7 @@ def test_scroll_before_place_sixel_erase_policies_and_event_immutability() -> No
     with pytest.raises(TypeError):
         vt_sixel.placements[0].occupies_abs(0, False)
 
-    tm38_sixel = libvt.Terminal(rows=6, cols=10, profile=Profile.tmux("3.8a"))
+    tm38_sixel = libvt.Terminal(rows=6, cols=10, profile=tmux_profile("3.8a"))
     tm38_sixel.feed(sixel_seq + b"\x1b[1;1HX")
     assert len(tm38_sixel.placements) == 0
 

@@ -1,4 +1,4 @@
-r"""``tmux`` ``capture-pane`` and control-mode (``-CC``) decoders."""
+"""``tmux`` ``capture-pane`` reconstruction and chained command bundles."""
 
 from __future__ import annotations
 
@@ -12,12 +12,14 @@ from dataclasses import dataclass
 from libvt._grid import WidthRole, _Row, raw_width_bits
 from libvt.config import (
     DEFAULT_LIMITS,
-    TMUX_CAPTURE_POLICY,
-    TMUX_PROFILE,
     Limits,
     Policy,
     Profile,
-    _parse_tmux_version,
+)
+from libvt.contrib.tmux.profile import (
+    TMUX_CAPTURE_POLICY,
+    TMUX_PROFILE,
+    parse_tmux_version,
 )
 from libvt.events import PromptKind, PromptZone
 from libvt.modes import DEC_PRIVATE_MASK, Mode
@@ -44,7 +46,6 @@ TMUX_METADATA_FORMAT: str = (
 
 _FLAG_TOKEN_RE = re.compile(r"^(?:-|D?H?O?P?W?X?)\Z", re.ASCII)
 _NONCE_RE = re.compile(r"^[0-9A-Za-z_-]{8,128}\Z", re.ASCII)
-_OCTAL_ESCAPE_RE = re.compile(rb"\\([0-3][0-7]{2})")
 _TMUX_UINT_MAX = 0xFFFF_FFFF
 _TMUX_MAX_DIM = 10_000
 _TMUX_MAX_HISTORY = 1_000_000
@@ -119,33 +120,6 @@ def parse_flagged_line(line: str) -> tuple[TmuxLineFlags, str]:
         for ch in raw_flags:
             flags |= _CHAR_TO_LINE_FLAG[ch]
     return flags, body
-
-
-def unescape_tmux_control_output(data: collections.abc.Buffer | str) -> bytes:
-    r"""Decode ``tmux -CC`` ``%output`` octal escapes into raw PTY bytes.
-
-    ``tmux`` control mode escapes bytes ``< 0x20`` and backslash (``0x5c`` ->
-    ``\134``) as three-digit octal sequences ``\ooo`` while passing printable
-    ASCII and UTF-8 bytes verbatim (including split multi-byte UTF-8 sequences).
-
-    Parameters
-    ----------
-    data : collections.abc.Buffer | str
-        Escaped payload following ``%output %<pane_id>``.
-
-    Returns
-    -------
-    bytes
-        Unescaped raw VT byte stream ready for :meth:`~libvt.terminal.Terminal.feed`.
-    """
-    raw = (
-        data.encode("utf-8", errors="surrogateescape")
-        if isinstance(data, str)
-        else bytes(data)
-    )
-    if b"\\" not in raw:
-        return raw
-    return _OCTAL_ESCAPE_RE.sub(lambda m: bytes((int(m.group(1), 8),)), raw)
 
 
 def _opt_int(raw: str, default: int) -> int:
@@ -1444,7 +1418,7 @@ def build_tmux_capture_command(
         )
         raise ValueError(msg)
 
-    ver = _parse_tmux_version(tmux_version)
+    ver = parse_tmux_version(tmux_version)
     flagged = ver >= (3, 8)
     trim_trailing = ver >= (3, 4)
     has_joined = not flagged
@@ -1551,5 +1525,4 @@ __all__ = [
     "build_tmux_capture_command",
     "decode_tmux_capture",
     "parse_flagged_line",
-    "unescape_tmux_control_output",
 ]
