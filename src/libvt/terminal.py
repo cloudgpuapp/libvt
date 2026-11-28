@@ -67,6 +67,9 @@ from libvt.events import (
     KittyCommand,
     KittyGraphic,
     KnownEvent,
+    Notification,
+    NotificationSource,
+    NotificationUrgency,
     Passthrough,
     ProgramStatusChanged,
     PromptKind,
@@ -1310,6 +1313,7 @@ _KNOWN_EVENT_TYPES: frozenset[type[Event]] = frozenset(
         ColorSchemeQueried,
         InBandResize,
         KittyGraphic,
+        Notification,
         Passthrough,
         ProgramStatusChanged,
         PromptMark,
@@ -1414,6 +1418,13 @@ def _known_event_byte_cost(event: KnownEvent) -> int:
         return 64 + _utf8_len(event.selection) + _utf8_len(event.text)
     if isinstance(event, ClipboardReadRequested):
         return 64 + _utf8_len(event.selection)
+    if isinstance(event, Notification):
+        return (
+            64
+            + _utf8_len(event.notification_id)
+            + _utf8_len(event.title)
+            + _utf8_len(event.body)
+        )
     if isinstance(event, TitleChanged):
         return 64 + _utf8_len(event.title)
     if isinstance(event, WorkingDirectoryChanged):
@@ -1828,6 +1839,10 @@ class Terminal:
         self._status_store = ProgramStatusStore(
             max_records=limits.max_status_records,
         )
+        self._pending_osc99: dict[
+            str,
+            tuple[bytearray, bytearray, NotificationUrgency, int],
+        ] = {}
         self._replies = bytearray()
 
     @classmethod
@@ -2965,6 +2980,7 @@ class Terminal:
             self._cwd = ""
             self._cwd_uri = ""
             self._status_store.reset()
+            self._pending_osc99.clear()
             self._aux_revision += 1
             self._notify_erase(
                 Rect(0, 0, self.rows, self.cols),
@@ -5615,6 +5631,222 @@ class Terminal:
                 ProgramStatusChanged(status=self._status_store.most_urgent),
             )
 
+    @staticmethod
+    def _cap_sanitized_bytes(
+        raw: bytes | bytearray,
+        max_bytes: int,
+    ) -> tuple[str, int]:
+        r"""Decode, sanitize, and cap *raw* UTF-8 bytes to at most *max_bytes*.
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> Terminal._cap_sanitized_bytes(b"ok\x01", 6)
+        ('ok\\x01', 6)
+        >>> Terminal._cap_sanitized_bytes(b"ok\x01", 5)
+        ('ok', 2)
+        """
+        if max_bytes <= 0 or not raw:
+            return ("", 0)
+        decoded = bytes(raw[:max_bytes]).decode("utf-8", errors="ignore")
+        sanitized = sanitize_terminal_text(decoded)
+        enc = sanitized.encode("utf-8")
+        if len(enc) <= max_bytes:
+            return (sanitized, len(enc))
+        out: list[str] = []
+        used = 0
+        for ch in decoded:
+            frag = sanitize_terminal_text(ch)
+            cost = len(frag.encode("utf-8"))
+            if used + cost > max_bytes:
+                break
+            out.append(frag)
+            used += cost
+        return ("".join(out), used)
+
+    def _handle_osc_777(self, data: bytes) -> None:
+        r"""Parse ``OSC 777 ; notify ; <title> ; <body>`` desktop notifications.
+
+        References
+        ----------
+        - `ghostty-org/ghostty rxvt_extension.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/osc/parsers/rxvt_extension.zig#L8-L45>`__
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(record_events=True)
+        >>> term.feed(b"\x1b]777;notify;Alert;Done\x07")
+        >>> term.drain_events()[0].title
+        'Alert'
+        """
+        if not self._policy.allow_notifications:
+            return
+        k = data.find(b";")
+        if k == -1 or data[:k] != b"notify":
+            return
+        t_sep = data.find(b";", k + 1)
+        if t_sep == -1:
+            return
+        max_nb = max(0, self._limits.max_notification_bytes)
+        title_s, title_used = self._cap_sanitized_bytes(data[k + 1 : t_sep], max_nb)
+        body_s, _ = self._cap_sanitized_bytes(
+            data[t_sep + 1 :],
+            max(0, max_nb - title_used),
+        )
+        if not title_s and not body_s:
+            return
+        self._emit_event(
+            Notification(
+                source=NotificationSource.OSC_777,
+                title=title_s,
+                body=body_s,
+            ),
+        )
+
+    def _handle_osc_99(self, data: bytes, out_term: bytes) -> None:
+        r"""Parse Kitty ``OSC 99 ; <metadata> ; <payload>`` desktop notifications.
+
+        Supports ``i=`` identifiers, ``d=0``/``1`` multi-chunk reassembly
+        bounded by :attr:`~libvt.config.Limits.max_pending_notifications` and
+        :attr:`~libvt.config.Limits.max_notification_bytes`, ``e=1`` Base64
+        decoding, ``p=title``/``body``/``?``/``close``/``alive``, and
+        ``u=0``/``1``/``2`` urgency levels.
+
+        References
+        ----------
+        - `Kitty Desktop Notification Protocol (OSC 99)
+          <https://sw.kovidgoyal.net/kitty/desktop-notifications/>`__
+        - `ghostty-org/ghostty kitty_desktop_notification.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/osc/parsers/kitty_desktop_notification.zig#L287-L335>`__
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(record_events=True)
+        >>> term.feed(b"\x1b]99;i=n1:d=0:p=title;Hi\x1b\\")
+        >>> term.feed(b"\x1b]99;i=n1:d=1:p=body;Ok\x1b\\")
+        >>> ev = term.drain_events()[0]
+        >>> (ev.notification_id, ev.title, ev.body)
+        ('n1', 'Hi', 'Ok')
+        """
+        if not self._policy.allow_notifications:
+            return
+        sep = data.find(b";")
+        if sep == -1 or not data[:sep].isascii():
+            return
+        meta_s = data[:sep].decode("ascii")
+        payload_b = data[sep + 1 :]
+
+        notif_id = ""
+        done = True
+        b64 = False
+        ptype = "title"
+        urgency: NotificationUrgency | None = None
+        if meta_s:
+            for item in meta_s.split(":"):
+                eq = item.find("=")
+                if eq == -1:
+                    continue
+                key = item[:eq]
+                val = item[eq + 1 :]
+                if key == "i":
+                    if val and all(
+                        "a" <= ch <= "z"
+                        or "A" <= ch <= "Z"
+                        or "0" <= ch <= "9"
+                        or ch in "-_+."
+                        for ch in val
+                    ):
+                        notif_id = val[:128]
+                elif key == "d":
+                    done = val != "0"
+                elif key == "e":
+                    b64 = val == "1"
+                elif key == "p":
+                    ptype = val or "unknown"
+                elif key == "u":
+                    if val == "0":
+                        urgency = NotificationUrgency.LOW
+                    elif val == "1":
+                        urgency = NotificationUrgency.NORMAL
+                    elif val == "2":
+                        urgency = NotificationUrgency.HIGH
+
+        if ptype == "?":
+            if self._policy.allow_notification_queries:
+                qid = notif_id or "0"
+                reply = (
+                    f"\x1b]99;i={qid}:p=?;p=title,body:a=focus:u=0,1,2".encode("ascii")
+                    + out_term
+                )
+                self._emit_reply(reply)
+            return
+
+        if ptype in ("close", "alive"):
+            self._pending_osc99.pop(notif_id, None)
+            return
+
+        max_nb = max(0, self._limits.max_notification_bytes)
+        max_pend = max(0, self._limits.max_pending_notifications)
+        entry = self._pending_osc99.get(notif_id)
+        if entry is None:
+            title_buf = bytearray()
+            body_buf = bytearray()
+            cur_urg = urgency if urgency is not None else NotificationUrgency.NORMAL
+            used = 0
+        else:
+            title_buf, body_buf, prev_urg, used = entry
+            cur_urg = urgency if urgency is not None else prev_urg
+
+        rem = max(0, max_nb - used)
+        if ptype in ("title", "body"):
+            if b64:
+                cleaned = payload_b.strip(b" \t\r\n")
+                if len(cleaned) % 4 == 1:
+                    return
+                padded = cleaned + (b"=" * ((-len(cleaned)) % 4))
+                try:
+                    decoded_b = (
+                        base64.b64decode(padded, validate=True) if rem > 0 else b""
+                    )
+                except binascii.Error:
+                    return
+            else:
+                decoded_b = payload_b
+            chunk_b = decoded_b[:rem]
+            used += len(chunk_b)
+            if ptype == "body":
+                body_buf.extend(chunk_b)
+            else:
+                title_buf.extend(chunk_b)
+
+        if not done:
+            if max_pend > 0:
+                if (
+                    notif_id not in self._pending_osc99
+                    and len(self._pending_osc99) >= max_pend
+                ):
+                    oldest_key = next(iter(self._pending_osc99))
+                    self._pending_osc99.pop(oldest_key, None)
+                self._pending_osc99[notif_id] = (title_buf, body_buf, cur_urg, used)
+            return
+
+        self._pending_osc99.pop(notif_id, None)
+        title_s, title_used = self._cap_sanitized_bytes(title_buf, max_nb)
+        body_s, _ = self._cap_sanitized_bytes(body_buf, max(0, max_nb - title_used))
+        if not title_s and not body_s:
+            return
+        self._emit_event(
+            Notification(
+                source=NotificationSource.OSC_99,
+                notification_id=sanitize_terminal_text(notif_id),
+                title=title_s,
+                body=body_s,
+                urgency=cur_urg,
+            ),
+        )
+
     def _handle_osc(self, code: int, data: bytes, terminator: bytes) -> None:
         self._last_printed = ""
         out_term = b"\x07" if terminator == b"\x07" else b"\x1b\\"
@@ -5702,23 +5934,53 @@ class Terminal:
         elif code == 9:
             text = data.decode("utf-8", errors="replace")
             parts = text.split(";")
-            if len(parts) >= 2 and parts[0] == "4":
-                sub = _parse_ascii_uint(parts[1], max_val=255)
-                if sub is not None:
-                    self._before_mutate()
-                    prog = (
-                        _parse_ascii_uint(parts[2], max_val=1_000)
-                        if len(parts) >= 3
-                        else None
-                    )
-                    changed, status = self._status_store.apply_osc_9_4(sub, prog)
-                    if changed:
-                        self._aux_revision += 1
-                        self._emit_event(
-                            ProgramStatusChanged(status=status, task_id="")
-                        )
+            if (
+                len(parts) >= 2
+                and parts[0] == "4"
+                and parts[1]
+                in (
+                    "0",
+                    "1",
+                    "2",
+                    "3",
+                    "4",
+                )
+            ):
+                sub = int(parts[1])
+                self._before_mutate()
+                prog = (
+                    _parse_ascii_uint(parts[2], max_val=1_000)
+                    if len(parts) >= 3
+                    else None
+                )
+                changed, status = self._status_store.apply_osc_9_4(sub, prog)
+                if changed:
+                    self._aux_revision += 1
+                    self._emit_event(ProgramStatusChanged(status=status, task_id=""))
             elif len(parts) >= 2 and parts[0] == "9":
                 self._update_cwd(";".join(parts[1:]), source=CwdSource.OSC_9_9)
+            elif (
+                (len(parts) == 1 and parts[0] in ("5", "10", "12"))
+                or (
+                    len(parts) == 2
+                    and parts[0] == "10"
+                    and parts[1] in ("0", "1", "2", "3")
+                )
+                or (
+                    len(parts) >= 2 and parts[0] in ("1", "2", "3", "6", "7", "8", "11")
+                )
+            ):
+                return
+            elif data and self._policy.allow_notifications:
+                max_nb = max(0, self._limits.max_notification_bytes)
+                body_s, _ = self._cap_sanitized_bytes(data, max_nb)
+                if body_s:
+                    self._emit_event(
+                        Notification(
+                            source=NotificationSource.OSC_9,
+                            body=body_s,
+                        ),
+                    )
         elif code in (10, 11, 12):
             if not data:
                 return
@@ -5772,8 +6034,10 @@ class Terminal:
                         self._guest_cursor_rgb = parsed_rgb
                         self._bump_appearance()
                 cur_code += 1
-        elif code in (99, 777):
-            return
+        elif code == 99:
+            self._handle_osc_99(data, out_term)
+        elif code == 777:
+            self._handle_osc_777(data)
         elif code == 104:
             if not self._guest_palette:
                 return

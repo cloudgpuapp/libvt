@@ -391,6 +391,13 @@ class Policy:
     track_graphics : bool
         Track ``SIXEL`` and Kitty ``APC G`` image metadata and grid
         placements (default ``True``).
+    allow_notifications : bool
+        Emit :class:`~libvt.events.Notification` events on ``OSC 9``, Kitty
+        ``OSC 99``, and ``OSC 777;notify`` sequences (default ``True``).
+    allow_notification_queries : bool
+        Answer Kitty ``OSC 99`` ``p=?`` capability queries when
+        ``emit_replies`` and ``allow_notifications`` are ``True`` (default
+        ``False``).
     """
 
     emit_replies: bool = True
@@ -405,6 +412,8 @@ class Policy:
     osc7_hosts: frozenset[str] | None = None
     strict: bool = False
     track_graphics: bool = True
+    allow_notifications: bool = True
+    allow_notification_queries: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -453,6 +462,12 @@ class Limits:
     max_image_dimension : int
         Maximum pixel width or height accepted for ``SIXEL`` or Kitty images
         (default ``10_000``).
+    max_pending_notifications : int
+        Maximum concurrent incomplete Kitty ``OSC 99`` (``d=0``) chunked
+        notifications retained (default ``16``).
+    max_notification_bytes : int
+        Maximum cumulative UTF-8 text bytes retained per notification payload
+        (default ``16_384``).
     """
 
     max_grapheme_codepoints: int = 32
@@ -471,6 +486,8 @@ class Limits:
     max_images: int = 256
     max_placements: int = 1_024
     max_image_dimension: int = 10_000
+    max_pending_notifications: int = 16
+    max_notification_bytes: int = 16_384
 
 
 #: Default modern VT500 / ``Ghostty``-aligned terminal profile.
