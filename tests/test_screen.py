@@ -359,8 +359,8 @@ def test_frozen_row_combining_wide_bce_and_256_block_cow_history() -> None:
     t_nr.resize(rows=2, cols=4, reflow=False)
     nr_snap = t_nr.snapshot()
     assert nr_snap.history[0].text == "aaa中"
-    assert nr_snap.history[0][3].width_role == libvt.WidthRole.WIDE
-    assert nr_snap.history[0][4].width_role == libvt.WidthRole.SPACER_TAIL
+    assert nr_snap.history[0][3].width_role == WidthRole.WIDE
+    assert nr_snap.history[0][4].width_role == WidthRole.SPACER_TAIL
     assert nr_snap.at_abs(0) == nr_snap.history[0]
     assert nr_snap.at_abs(0) in nr_snap.history
     assert nr_snap.history.index(nr_snap.at_abs(0)) == 0

@@ -243,8 +243,10 @@ def main(argv: t.Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     results = run_benchmarks(warmup=args.warmup, runs=args.runs)
     if args.output_format == "json":
+        from libvt.__about__ import __package_name__
+
         payload = {
-            "package": libvt.__package_name__,
+            "package": __package_name__,
             "version": libvt.__version__,
             "workloads": [asdict(item) for item in results],
         }

@@ -8,6 +8,27 @@ _Notes on the upcoming release will go here._
 
 ### Breaking changes
 
+#### Curated PEP 562 `libvt` root namespace (#43)
+
+Top-level {mod}`libvt` narrows `libvt.__all__` to the 15 quickstart symbols
+(`Appearance`, `Cell`, `Event`, `LibVtError`, `Limits`, `Policy`, `Profile`,
+`ProtocolError`, `Screen`, `Snapshot`, `Style`, `Terminal`, `__version__`,
+`render`, and `strip`) resolved lazily via PEP 562 so `import libvt` and
+`pytest11` plugin discovery do not load emulator modules or Unicode lookup
+tables. Import specialized classes and helpers from their owning submodules:
+
+```python
+# Before
+from libvt import AnsiColor, KeyEvent, Mode, Parser, explain
+
+# After
+from libvt.codec import explain
+from libvt.input import KeyEvent
+from libvt.modes import Mode
+from libvt.parser import Parser
+from libvt.style import AnsiColor
+```
+
 #### Passive-observer `Policy.emit_replies` and `ClipboardReadPolicy` (#40)
 
 {class}`~libvt.config.Policy` removes `allow_checksum_report` and replaces

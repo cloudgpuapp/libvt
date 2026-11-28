@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 import libvt
-from libvt.config import ClipboardReadPolicy, Policy
+from libvt.config import ClipboardReadPolicy, Policy, ScreenBehavior
 from libvt.exc import UnsafePasteError
 from libvt.input import (
     FocusEvent,
@@ -18,7 +18,9 @@ from libvt.input import (
     MouseEvent,
     MouseTracker,
     PasteEvent,
+    encode_input,
 )
+from libvt.modes import Mode, ModeState
 
 
 def test_kitty_keyboard_stack_mouse_sgr_and_focus_encoding() -> None:
@@ -199,16 +201,16 @@ def test_xtmodkeys_alternate_scroll_1007_and_sgr_pixel_1016() -> None:
     assert term.encode(partial_y) == b"\x1b[<0;28;20M"
 
     # Standalone encode_input(..., active_is_alt=None) infers ?1049 from ModeState.
-    alt_modes = libvt.ModeState()
-    alt_modes.set_mode(libvt.Mode.ALT_SCREEN, enabled=True)
-    assert libvt.encode_input(wheel_up, modes=alt_modes) == b"\x1b[A"
+    alt_modes = ModeState()
+    alt_modes.set_mode(Mode.ALT_SCREEN, enabled=True)
+    assert encode_input(wheel_up, modes=alt_modes) == b"\x1b[A"
 
     # Per-screen XTMODKEYS isolation across ?1049h and zero-pixel ?1016 gating.
     strict_t = libvt.Terminal(
         rows=4,
         cols=10,
         profile=libvt.Profile(
-            screen=libvt.ScreenBehavior(cell_width_px=0, cell_height_px=0)
+            screen=ScreenBehavior(cell_width_px=0, cell_height_px=0),
         ),
         policy=Policy(strict=True),
     )
@@ -227,7 +229,7 @@ def test_xtsave_xtrestore_decarm_8_decnkm_66_decbkm_67_and_mouse_tracker() -> No
 
     # ?8 (AUTO_REPEAT) default-enabled; ?8l drops repeats unless Kitty event types on.
     rep_a = KeyEvent(key="a", action=KeyAction.REPEAT)
-    assert term.modes.is_set(libvt.Mode.AUTO_REPEAT) is True
+    assert term.modes.is_set(Mode.AUTO_REPEAT) is True
     assert term.encode(rep_a) == b"a"
     term.feed(b"\x1b[?8l")
     assert term.encode(rep_a) == b""
@@ -240,11 +242,11 @@ def test_xtsave_xtrestore_decarm_8_decnkm_66_decbkm_67_and_mouse_tracker() -> No
     assert term.encode(KeyEvent(key="kp_5")) == b"5"
     assert term.encode(KeyEvent(key="kp_enter")) == b"\r"
     term.feed(b"\x1b=")
-    assert term.modes.is_set(libvt.Mode.APPLICATION_KEYPAD) is True
+    assert term.modes.is_set(Mode.APPLICATION_KEYPAD) is True
     assert term.encode(KeyEvent(key="kp_5")) == b"\x1bOu"
     assert term.encode(KeyEvent(key="kp_enter")) == b"\x1bOM"
     term.feed(b"\x1b>")
-    assert term.modes.is_set(libvt.Mode.APPLICATION_KEYPAD) is False
+    assert term.modes.is_set(Mode.APPLICATION_KEYPAD) is False
     assert term.encode(KeyEvent(key="kp_5")) == b"5"
 
     # Under >2u (REPORT_EVENT_TYPES alone), keypad & char RELEASE emit CSI u,
@@ -277,23 +279,23 @@ def test_xtsave_xtrestore_decarm_8_decnkm_66_decbkm_67_and_mouse_tracker() -> No
     term.feed(b"\x1b[?25l\x1b[?66h\x1b[?67l\x1b[?2004h\x1b[?1049hALT")
     assert term.screens.active_is_alt is True
     assert term.cursor.visible is False
-    assert term.modes.is_set(libvt.Mode.APPLICATION_KEYPAD) is True
-    assert term.modes.is_set(libvt.Mode.BACKARROW_IS_BS) is False
+    assert term.modes.is_set(Mode.APPLICATION_KEYPAD) is True
+    assert term.modes.is_set(Mode.BACKARROW_IS_BS) is False
     term.feed(b"\x1b[?25;66;67;2004;1049r")
     assert term.screens.active_is_alt is False
     assert term.text == "PRIM"
     assert term.cursor.visible is True
-    assert term.modes.is_set(libvt.Mode.APPLICATION_KEYPAD) is False
-    assert term.modes.is_set(libvt.Mode.BACKARROW_IS_BS) is True
-    assert term.modes.is_set(libvt.Mode.BRACKETED_PASTE) is False
+    assert term.modes.is_set(Mode.APPLICATION_KEYPAD) is False
+    assert term.modes.is_set(Mode.BACKARROW_IS_BS) is True
+    assert term.modes.is_set(Mode.BRACKETED_PASTE) is False
 
     # Empty-param CSI ? s / CSI ? r preserves cursor (no spurious DECOM home),
     # keeps active ?47/?1049 alt screen intact, ignores transient ?2026, and
     # survives DECSTR (CSI ! p) while clearing on RIS (ESC c).
     term.feed(b"\x1b[2;5H\x1b[?s\x1b[?8l\x1b[?2004h\x1b[!p\x1b[?r")
     assert (term.cursor.row, term.cursor.col) == (1, 4)
-    assert term.modes.is_set(libvt.Mode.AUTO_REPEAT) is True
-    assert term.modes.is_set(libvt.Mode.BRACKETED_PASTE) is False
+    assert term.modes.is_set(Mode.AUTO_REPEAT) is True
+    assert term.modes.is_set(Mode.BRACKETED_PASTE) is False
 
     alt_t = libvt.Terminal(rows=3, cols=12, policy=Policy(strict=True))
     alt_t.feed(b"\x1b[?1049h\x1b[2;3HTUI\x1b[?2026h\x1b[?s\x1b[?2026l\x1b[?r")
@@ -350,7 +352,7 @@ def test_xtsave_xtrestore_decarm_8_decnkm_66_decbkm_67_and_mouse_tracker() -> No
     assert tracker.filter_event(drag_next, modes=term.modes) is None
     assert tracker.filter_event(release, modes=term.modes) == release
     # PRESS while mouse tracking is disabled does not poison subsequent ?1002 drags:
-    off_modes = libvt.ModeState()
+    off_modes = ModeState()
     assert tracker.filter_event(press, modes=off_modes) == press
     assert tracker.filter_event(drag_same, modes=term.modes) == drag_same
     # Under ?1003 any-event tracking, same-cell motion is not suppressed:

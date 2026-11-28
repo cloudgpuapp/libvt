@@ -9,10 +9,12 @@ import pytest
 
 import libvt
 from libvt.config import Limits, Policy
+from libvt.events import UnhandledSequence
 from libvt.parser import (
     Action,
     ApcDispatch,
     CsiDispatch,
+    CsiParams,
     DcsDispatch,
     EscDispatch,
     OscDispatch,
@@ -108,7 +110,7 @@ def test_utf8_c1_isolation_latin1_wire_mode_and_incomplete_utf8() -> None:
         b"\x1b[12\x9b3;4H\x9d2;caf\xe9\x9c\x8d\xe9",
     )
     assert lat_actions == [
-        CsiDispatch(0, libvt.CsiParams((3, 4), 0, 0), b"", ord("H")),
+        CsiDispatch(0, CsiParams((3, 4), 0, 0), b"", ord("H")),
         OscDispatch(2, b"caf\xe9", b"\x9c"),
         EscDispatch(b"", ord("M")),
         Print("é"),
@@ -171,7 +173,7 @@ def test_string_esc_abort_dcs_del_bel_and_payload_limits() -> None:
     term.drain_events()
     term.feed(b"\x1b]2;" + (b"x" * 64) + b"\x07clean")
     assert (term.title, term.text) == ("", "clean")
-    assert any(isinstance(ev, libvt.UnhandledSequence) for ev in term.drain_events())
+    assert any(isinstance(ev, UnhandledSequence) for ev in term.drain_events())
 
 
 def test_bounded_ascii_ints_and_utf8_event_byte_cost() -> None:
@@ -263,10 +265,10 @@ def test_del_flushes_incomplete_utf8_and_colon_subparams_restricted() -> None:
         assert vt.lines[0] == "\ufffd\ufffd\ufffd"
 
     step_vt = libvt.Terminal(rows=2, cols=8)
-    res1 = step_vt.feed_until(b"\xe2", stop=libvt.StopOn.GROUND)
-    assert res1.stopped_on == libvt.StopOn.EOF
-    res2 = step_vt.feed_until(b"\x7f", stop=libvt.StopOn.GROUND)
-    assert res2.stopped_on == libvt.StopOn.GROUND
+    res1 = step_vt.feed_until(b"\xe2", stop=StopOn.GROUND)
+    assert res1.stopped_on == StopOn.EOF
+    res2 = step_vt.feed_until(b"\x7f", stop=StopOn.GROUND)
+    assert res2.stopped_on == StopOn.GROUND
     assert step_vt.lines[0] == "\ufffd"
 
     csi_vt = libvt.Terminal(rows=4, cols=8)
@@ -276,8 +278,8 @@ def test_del_flushes_incomplete_utf8_and_colon_subparams_restricted() -> None:
     cell_y = csi_vt[1, 3]
     assert cell_y.text == "Y"
     assert cell_y.style.bold is False
-    assert cell_y.style.fg == libvt.AnsiColor.GREEN
-    assert cell_y.style.underline == libvt.UnderlineStyle.CURLY
+    assert cell_y.style.fg == AnsiColor.GREEN
+    assert cell_y.style.underline == UnderlineStyle.CURLY
 
     # Omitted colon subparams (4:m, 38:5:m, 38:2:10:20:m) and >2 underline
     # subparams (4:3:9m) are ignored; >= max_csi_params colons still drop/truncate.
@@ -285,12 +287,12 @@ def test_del_flushes_incomplete_utf8_and_colon_subparams_restricted() -> None:
     omitted_vt.feed(
         b"\x1b[4:3;31m\x1b[4:m\x1b[38:5:mA\x1b[0m\x1b[4:3:9mB\x1b[38:2:10:20:mC"
     )
-    assert omitted_vt[0, 0].style.underline == libvt.UnderlineStyle.CURLY
-    assert omitted_vt[0, 0].style.fg == libvt.AnsiColor.RED
-    assert omitted_vt[0, 1].style.underline == libvt.UnderlineStyle.NONE
+    assert omitted_vt[0, 0].style.underline == UnderlineStyle.CURLY
+    assert omitted_vt[0, 0].style.fg == AnsiColor.RED
+    assert omitted_vt[0, 1].style.underline == UnderlineStyle.NONE
     assert omitted_vt[0, 2].style.fg is None
 
-    assert hasattr(libvt.Parser(), "_csi_overflow_idx")
+    assert hasattr(Parser(), "_csi_overflow_idx")
     for slow_pad in (b"1;" * 31, b"00000001;" * 35):
         over_vt = libvt.Terminal(rows=4, cols=8)
         over_vt.feed(b"\x1b[3;4H\x1b[" + slow_pad + b"1:2H")

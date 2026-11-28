@@ -43,31 +43,35 @@ b'\x1b[2;5R'
 
 {func}`libvt.render` returns screen text after processing terminal output.
 {func}`libvt.strip` removes control sequences without applying cursor
-movements. {func}`libvt.explain` identifies the sequences in a byte stream:
+movements. {func}`libvt.codec.explain` identifies the sequences in a byte
+stream:
 
 ```python
 >>> import libvt
+>>> from libvt.codec import explain
 >>> libvt.render(b"\x1b[32mok\x1b[0m\r\nnext", rows=3, cols=10)
 'ok\nnext'
 >>> libvt.strip(b"\x1b[1mbold\x1b[0m plain")
 'bold plain'
->>> [s.mnemonic for s in libvt.explain(b"\x1b[1;31mhi\x1b[0m")]
+>>> [s.mnemonic for s in explain(b"\x1b[1;31mhi\x1b[0m")]
 ['SGR', 'TEXT', 'SGR']
 ```
 
 ## Encoding input
 
 {meth}`libvt.Terminal.encode` encodes keyboard, mouse, focus, and paste events
-({class}`libvt.KeyEvent`, {class}`libvt.MouseEvent`, {class}`libvt.FocusEvent`,
-and {class}`libvt.PasteEvent`) according to active terminal modes (see
-{doc}`topics/protocols-and-input` for paste validation options):
+({class}`libvt.input.KeyEvent`, {class}`libvt.input.MouseEvent`,
+{class}`libvt.input.FocusEvent`, and {class}`libvt.input.PasteEvent`) according
+to active terminal modes (see {doc}`topics/protocols-and-input` for paste
+validation options):
 
 ```python
+>>> from libvt.input import KeyEvent, PasteEvent
 >>> term = libvt.Terminal(rows=4, cols=20)
 >>> term.feed(b"\x1b[>1u\x1b[?2004h")
->>> term.encode(libvt.KeyEvent.parse("ctrl+k"))
+>>> term.encode(KeyEvent.parse("ctrl+k"))
 b'\x1b[107;5u'
->>> term.encode(libvt.PasteEvent("line 1\nline 2"))
+>>> term.encode(PasteEvent("line 1\nline 2"))
 b'\x1b[200~line 1\nline 2\x1b[201~'
 ```
 
@@ -96,6 +100,7 @@ trailing `W` soft-wrap markers, showing expected and actual screens on failure:
 ```
 
 To include recent input bytes and their decoded VT sequences in failure
-messages when diagnosing a failing test, pass `recorder=libvt.FlightRecorder()`
-to `Terminal` (the {func}`~libvt.pytest_plugin.vt_terminal` pytest fixture
-attaches a {class}`~libvt.terminal.FlightRecorder` by default).
+messages when diagnosing a failing test, pass `recorder=FlightRecorder()` from
+{mod}`libvt.terminal` to `Terminal` (the
+{func}`~libvt.pytest_plugin.vt_terminal` pytest fixture attaches a
+{class}`~libvt.terminal.FlightRecorder` by default).

@@ -2,292 +2,111 @@
 
 from __future__ import annotations
 
-import logging
+import importlib
+import typing as t
 
-from libvt.__about__ import (
-    __author__,
-    __copyright__,
-    __description__,
-    __docs__,
-    __email__,
-    __github__,
-    __license__,
-    __package_name__,
-    __pypi__,
-    __title__,
-    __tracker__,
-    __version__,
-)
-from libvt._ucd import (
-    UNICODE_VERSION,
-    WidthRole,
-    display_width,
-    sanitize_terminal_text,
-)
-from libvt.codec import ExplainedSpan, explain, format_explain
-from libvt.config import (
-    DEFAULT_LIMITS,
-    DEFAULT_OSC7_HOSTS,
-    DEFAULT_POLICY,
-    DEFAULT_PROFILE,
-    AmbiguousWidth,
-    Charset,
-    ClipboardReadPolicy,
-    ColorScheme,
-    Identity,
-    InputBehavior,
-    Limits,
-    Policy,
-    Profile,
-    QueryBehavior,
-    RisAltScreenBehavior,
-    ScreenBehavior,
-    SixelErasePolicy,
-    UnicodeBehavior,
-)
-from libvt.events import (
-    Bell,
-    ClipboardReadRequested,
-    ClipboardWrite,
-    ColorSchemeQueried,
-    CwdSource,
-    EraseCause,
-    Event,
-    InBandResize,
-    KittyCommand,
-    KittyGraphic,
-    KnownEvent,
-    Passthrough,
-    ProgramStatusChanged,
-    PromptKind,
-    PromptMark,
-    PromptZone,
-    Rect,
-    RenderHoldChanged,
-    ScreenErased,
-    ShellCommandReported,
-    ShellPropertyChanged,
-    SixelData,
-    SixelGraphic,
-    TitleChanged,
-    TitleTarget,
-    UnhandledSequence,
-    WorkingDirectoryChanged,
-)
-from libvt.exc import (
-    LibVtError,
-    ProtocolError,
-    ScreenAssertionError,
-    TerminalTimeoutError,
-    UnsafePasteError,
-)
-from libvt.graphics import (
-    GraphicsProtocol,
-    ImageMeta,
-    ImagePlacement,
-    ZLayer,
-)
-from libvt.input import (
-    FocusEvent,
-    InputEvent,
-    KeyAction,
-    KeyEvent,
-    KeyMod,
-    KittyKeyboardFlags,
-    MouseAction,
-    MouseButton,
-    MouseEvent,
-    MouseTracker,
-    PasteEvent,
-    encode_input,
-    encode_paste,
-    is_safe_paste,
-)
-from libvt.modes import DecrpmValue, Mode, ModeState
-from libvt.parser import CsiParams, Parser, ParserState, parse_sgr
-from libvt.profiles import (
-    GHOSTTY_PROFILE,
-    KITTY_PROFILE,
-    LINUX_CONSOLE_PROFILE,
-    XTERM_PROFILE,
-)
-from libvt.screen import (
-    BLANK_CELL,
-    Cell,
-    Cursor,
-    CursorShape,
-    RegionView,
-    RowRun,
-    RowView,
-    Screen,
-    ScreenSet,
-    ScrollRegion,
-)
-from libvt.status import BlockKind, ProgramStatus, ProgramStatusStore, StatusState
-from libvt.style import (
-    DEFAULT_APPEARANCE,
-    DEFAULT_STYLE,
-    AnsiColor,
-    Appearance,
-    Color,
-    Hyperlink,
-    IndexedColor,
-    RgbColor,
-    Style,
-    UnderlineStyle,
-)
-from libvt.terminal import (
-    FlightRecorder,
-    Formatter,
-    OutputFormat,
-    ResyncReason,
-    ScreenDelta,
-    Snapshot,
-    StepResult,
-    StopOn,
-    SyncToken,
-    SyncView,
-    Terminal,
-    render,
-    strip,
-)
+from libvt.__about__ import __version__
 
-logging.getLogger(__name__).addHandler(logging.NullHandler())
+if t.TYPE_CHECKING:
+    from libvt.config import Limits, Policy, Profile
+    from libvt.events import Event
+    from libvt.exc import LibVtError, ProtocolError
+    from libvt.screen import Cell, Screen
+    from libvt.style import Appearance, Style
+    from libvt.terminal import Snapshot, Terminal, render, strip
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "Appearance": ("libvt.style", "Appearance"),
+    "Cell": ("libvt.screen", "Cell"),
+    "Event": ("libvt.events", "Event"),
+    "LibVtError": ("libvt.exc", "LibVtError"),
+    "Limits": ("libvt.config", "Limits"),
+    "Policy": ("libvt.config", "Policy"),
+    "Profile": ("libvt.config", "Profile"),
+    "ProtocolError": ("libvt.exc", "ProtocolError"),
+    "Screen": ("libvt.screen", "Screen"),
+    "Snapshot": ("libvt.terminal", "Snapshot"),
+    "Style": ("libvt.style", "Style"),
+    "Terminal": ("libvt.terminal", "Terminal"),
+    "render": ("libvt.terminal", "render"),
+    "strip": ("libvt.terminal", "strip"),
+}
 
 __all__ = [
-    "BLANK_CELL",
-    "DEFAULT_APPEARANCE",
-    "DEFAULT_LIMITS",
-    "DEFAULT_OSC7_HOSTS",
-    "DEFAULT_POLICY",
-    "DEFAULT_PROFILE",
-    "DEFAULT_STYLE",
-    "GHOSTTY_PROFILE",
-    "KITTY_PROFILE",
-    "LINUX_CONSOLE_PROFILE",
-    "UNICODE_VERSION",
-    "XTERM_PROFILE",
-    "AmbiguousWidth",
-    "AnsiColor",
     "Appearance",
-    "Bell",
-    "BlockKind",
     "Cell",
-    "Charset",
-    "ClipboardReadPolicy",
-    "ClipboardReadRequested",
-    "ClipboardWrite",
-    "Color",
-    "ColorScheme",
-    "ColorSchemeQueried",
-    "CsiParams",
-    "Cursor",
-    "CursorShape",
-    "CwdSource",
-    "DecrpmValue",
-    "EraseCause",
     "Event",
-    "ExplainedSpan",
-    "FlightRecorder",
-    "FocusEvent",
-    "Formatter",
-    "GraphicsProtocol",
-    "Hyperlink",
-    "Identity",
-    "ImageMeta",
-    "ImagePlacement",
-    "InBandResize",
-    "IndexedColor",
-    "InputBehavior",
-    "InputEvent",
-    "KeyAction",
-    "KeyEvent",
-    "KeyMod",
-    "KittyCommand",
-    "KittyGraphic",
-    "KittyKeyboardFlags",
-    "KnownEvent",
     "LibVtError",
     "Limits",
-    "Mode",
-    "ModeState",
-    "MouseAction",
-    "MouseButton",
-    "MouseEvent",
-    "MouseTracker",
-    "OutputFormat",
-    "Parser",
-    "ParserState",
-    "Passthrough",
-    "PasteEvent",
     "Policy",
     "Profile",
-    "ProgramStatus",
-    "ProgramStatusChanged",
-    "ProgramStatusStore",
-    "PromptKind",
-    "PromptMark",
-    "PromptZone",
     "ProtocolError",
-    "QueryBehavior",
-    "Rect",
-    "RegionView",
-    "RenderHoldChanged",
-    "ResyncReason",
-    "RgbColor",
-    "RisAltScreenBehavior",
-    "RowRun",
-    "RowView",
     "Screen",
-    "ScreenAssertionError",
-    "ScreenBehavior",
-    "ScreenDelta",
-    "ScreenErased",
-    "ScreenSet",
-    "ScrollRegion",
-    "ShellCommandReported",
-    "ShellPropertyChanged",
-    "SixelData",
-    "SixelErasePolicy",
-    "SixelGraphic",
     "Snapshot",
-    "StatusState",
-    "StepResult",
-    "StopOn",
     "Style",
-    "SyncToken",
-    "SyncView",
     "Terminal",
-    "TerminalTimeoutError",
-    "TitleChanged",
-    "TitleTarget",
-    "UnderlineStyle",
-    "UnhandledSequence",
-    "UnicodeBehavior",
-    "UnsafePasteError",
-    "WidthRole",
-    "WorkingDirectoryChanged",
-    "ZLayer",
-    "__author__",
-    "__copyright__",
-    "__description__",
-    "__docs__",
-    "__email__",
-    "__github__",
-    "__license__",
-    "__package_name__",
-    "__pypi__",
-    "__title__",
-    "__tracker__",
     "__version__",
-    "display_width",
-    "encode_input",
-    "encode_paste",
-    "explain",
-    "format_explain",
-    "is_safe_paste",
-    "parse_sgr",
     "render",
-    "sanitize_terminal_text",
     "strip",
 ]
+
+
+def __getattr__(name: str) -> object:
+    r"""Resolve top-level ``libvt`` exports lazily on first attribute access.
+
+    Keeps cold-start ``import libvt`` and ``pytest11`` plugin discovery free of
+    Unicode table decompression and emulator module imports until a symbol in
+    :data:`__all__` is accessed.
+
+    Parameters
+    ----------
+    name : str
+        Requested top-level attribute name.
+
+    Returns
+    -------
+    object
+        Resolved symbol from its owning ``libvt`` submodule (cached in module
+        ``globals()`` for subsequent lookups).
+
+    Raises
+    ------
+    AttributeError
+        If *name* is not part of :data:`__all__`.
+
+    References
+    ----------
+    - `PEP 562 — Module __getattr__ and __dir__
+      <https://peps.python.org/pep-0562/>`__
+
+    Examples
+    --------
+    >>> import libvt
+    >>> libvt.strip(b"\x1b[32mok\x1b[0m")
+    'ok'
+    """
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        msg = f"module {__name__!r} has no attribute {name!r}"
+        raise AttributeError(msg)
+    mod_name, attr_name = target
+    val = getattr(importlib.import_module(mod_name), attr_name)
+    globals()[name] = val
+    return val
+
+
+def __dir__() -> list[str]:
+    """Return sorted module attributes including lazy :data:`__all__` exports.
+
+    References
+    ----------
+    - `PEP 562 — Module __getattr__ and __dir__
+      <https://peps.python.org/pep-0562/>`__
+
+    Examples
+    --------
+    >>> import libvt
+    >>> set(libvt.__all__) <= set(dir(libvt))
+    True
+    """
+    return sorted({*globals(), *__all__})

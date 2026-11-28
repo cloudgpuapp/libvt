@@ -68,11 +68,12 @@ wide-character column alignment, and cursor coordinates in tests:
 [`explain()`][explain] identifies the sequences in a byte stream:
 
 ```python
+>>> from libvt.codec import explain
 >>> libvt.render(b"\x1b[1;32mready\x1b[0m\r\nitem 1", rows=4, cols=20)
 'ready\nitem 1'
 >>> libvt.strip(b"\x1b[31merror:\x1b[0m failed")
 'error: failed'
->>> [s.mnemonic for s in libvt.explain(b"\x1b[31merror:\x1b[0m")]
+>>> [s.mnemonic for s in explain(b"\x1b[31merror:\x1b[0m")]
 ['SGR', 'TEXT', 'SGR']
 ```
 
