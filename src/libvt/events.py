@@ -22,6 +22,18 @@ class Event:
     without breaking callers or ``match`` class patterns. Use
     :data:`KnownEvent` when static exhaustiveness over built-in core events is
     desired.
+
+    Examples
+    --------
+    >>> from dataclasses import dataclass
+    >>> from libvt.events import Bell, Event
+    >>> isinstance(Bell(), Event)
+    True
+    >>> @dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+    ... class CustomMuxEvent(Event):
+    ...     pane: str
+    >>> issubclass(CustomMuxEvent, Event)
+    True
     """
 
 
@@ -232,7 +244,7 @@ class PromptMark(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
 class ShellCommandReported(Event):
-    """Emitted when ``OSC 633 ; E`` reports an executed shell command line.
+    r"""Emitted when ``OSC 633 ; E`` reports an executed shell command line.
 
     Attributes
     ----------
@@ -240,6 +252,21 @@ class ShellCommandReported(Event):
         Unescaped command string reported by shell integration.
     nonce : str | None
         Optional verification nonce following the command field, else ``None``.
+
+    References
+    ----------
+    - `VS Code Terminal Shell Integration (OSC 633;E)
+      <https://code.visualstudio.com/docs/terminal/shell-integration>`__
+    - `microsoft/vscode osc633Parser.ts (1.148.0)
+      <https://github.com/microsoft/vscode/blob/1.148.0/src/vs/platform/agentHost/node/osc633Parser.ts#L48-L52>`__
+
+    Examples
+    --------
+    >>> from libvt.terminal import Terminal
+    >>> term = Terminal(rows=2, cols=20, record_events=True)
+    >>> term.feed(b"\x1b]633;E;echo\\x20hi;nonce-1\x07")
+    >>> term.drain_events()
+    (ShellCommandReported(command='echo hi', nonce='nonce-1'),)
     """
 
     command: str
@@ -248,7 +275,7 @@ class ShellCommandReported(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
 class ShellPropertyChanged(Event):
-    """Emitted when ``OSC 633 ; P`` sets a non-``Cwd`` shell property.
+    r"""Emitted when ``OSC 633 ; P`` sets a non-``Cwd`` shell property.
 
     Attributes
     ----------
@@ -256,6 +283,21 @@ class ShellPropertyChanged(Event):
         Property key before ``=``.
     value : str
         Unescaped property value after ``=``.
+
+    References
+    ----------
+    - `VS Code Terminal Shell Integration (OSC 633;P)
+      <https://code.visualstudio.com/docs/terminal/shell-integration>`__
+    - `microsoft/vscode shellIntegrationAddon.ts (1.148.0)
+      <https://github.com/microsoft/vscode/blob/1.148.0/src/vs/platform/terminal/common/xterm/shellIntegrationAddon.ts#L571-L582>`__
+
+    Examples
+    --------
+    >>> from libvt.terminal import Terminal
+    >>> term = Terminal(rows=2, cols=20, record_events=True)
+    >>> term.feed(b"\x1b]633;P;HasRichCommandDetection=True\x07")
+    >>> term.drain_events()
+    (ShellPropertyChanged(name='HasRichCommandDetection', value='True'),)
     """
 
     name: str

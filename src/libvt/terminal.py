@@ -1398,6 +1398,41 @@ def _hex_encode(text: str) -> str:
 
 
 def _unescape_osc_633(raw: str) -> str:
+    r"""Decode ``OSC 633`` backslash and ``\xAB`` hex-byte escape sequences.
+
+    VS Code shell-integration scripts serialize ``\`` as ``\\`` and ``;`` plus
+    control bytes ``0x00..0x20`` as ``\xAB`` so semicolons inside command text
+    or paths never collide with ``OSC 633`` field delimiters. Split ``OSC 633``
+    fields on ``;`` first, then pass each field through :func:`_unescape_osc_633`.
+    Consecutive ``\xAB`` escapes are buffered and decoded together as UTF-8.
+
+    Parameters
+    ----------
+    raw : str
+        Single semicolon-delimited ``OSC 633`` field before unescaping.
+
+    Returns
+    -------
+    str
+        Unescaped field string.
+
+    References
+    ----------
+    - `VS Code Terminal Shell Integration — Escaping values
+      <https://code.visualstudio.com/docs/terminal/shell-integration>`__
+    - `microsoft/vscode osc633Parser.ts (1.148.0)
+      <https://github.com/microsoft/vscode/blob/1.148.0/src/vs/platform/agentHost/node/osc633Parser.ts#L86-L97>`__
+    - `microsoft/vscode shellIntegrationAddon.ts (1.148.0)
+      <https://github.com/microsoft/vscode/blob/1.148.0/src/vs/platform/terminal/common/xterm/shellIntegrationAddon.ts#L812-L835>`__
+
+    Examples
+    --------
+    >>> from libvt.terminal import _unescape_osc_633
+    >>> _unescape_osc_633(r"printf \\x3b\x3becho\x0aok")
+    'printf \\x3b;echo\nok'
+    >>> _unescape_osc_633(r"/tmp/\xe6\x97\xa5\xe6\x9c\xac")
+    '/tmp/日本'
+    """
     if "\\" not in raw:
         return raw
     out: list[str] = []
@@ -4418,6 +4453,39 @@ class Terminal:
         *,
         source: CwdSource = CwdSource.OSC_7,
     ) -> None:
+        r"""Validate and apply a working-directory update for ``OSC 7``/``9;9``/``633``.
+
+        Enforces :attr:`~libvt.config.Policy.osc7_hosts` on ``file://`` URIs
+        while accepting raw directory paths reported by ConEmu ``OSC 9;9`` and
+        VS Code ``OSC 633 ; P ; Cwd=``, sanitizing BiDi/control bytes before
+        storing :attr:`cwd` and emitting
+        :class:`~libvt.events.WorkingDirectoryChanged`.
+
+        Parameters
+        ----------
+        raw_uri : str
+            Raw ``file://`` URI or unescaped filesystem path.
+        source : CwdSource
+            Reporting OSC sequence family.
+
+        References
+        ----------
+        - `ghostty-org/ghostty src/terminal/osc/parsers/report_pwd.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/osc/parsers/report_pwd.zig#L1-L35>`__
+        - `tmux/tmux input.c (3.8)
+          <https://github.com/tmux/tmux/blob/3.8/input.c#L2736-L2741>`__
+        - `microsoft/vscode shellIntegrationAddon.ts (1.148.0)
+          <https://github.com/microsoft/vscode/blob/1.148.0/src/vs/platform/terminal/common/xterm/shellIntegrationAddon.ts#L583-L595>`__
+
+        Examples
+        --------
+        >>> from libvt.events import CwdSource
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(rows=2, cols=20, record_events=True)
+        >>> term._update_cwd("file://localhost/tmp/work", source=CwdSource.OSC_7)
+        >>> term.cwd
+        '/tmp/work'
+        """
         self._before_mutate()
         cleaned = raw_uri.strip()
         if not cleaned or "\x00" in cleaned:
@@ -4488,6 +4556,41 @@ class Terminal:
         exit_code: int | None,
         is_continuation: bool,
     ) -> None:
+        r"""Record an ``OSC 133`` or ``OSC 633`` semantic prompt boundary.
+
+        Deduplicates cross-protocol ``OSC 133`` + ``OSC 633`` pairs emitted at
+        identical ``(kind, abs_row, col)`` coordinates by dual-instrumented
+        shells (backfilling ``exit_code`` if the second marker supplies it)
+        while keeping consecutive single-protocol markers distinct.
+
+        Parameters
+        ----------
+        kind : PromptKind
+            Semantic boundary marker (``A``, ``B``, ``C``, or ``D``).
+        osc_code : int
+            Originating OSC numeric code (``133`` or ``633``).
+        exit_code : int | None
+            Parsed command exit status on ``D`` markers, else ``None``.
+        is_continuation : bool
+            ``True`` when ``k=c`` / secondary continuation prompt is signaled.
+
+        References
+        ----------
+        - `iTerm2 Proprietary Escape Codes — Shell Integration (OSC 133)
+          <https://iterm2.com/documentation-escape-codes.html>`__
+        - `ghostty-org/ghostty src/terminal/Terminal.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/Terminal.zig#L2169-L2210>`__
+        - `microsoft/vscode osc633Parser.ts (1.148.0)
+          <https://github.com/microsoft/vscode/blob/1.148.0/src/vs/platform/agentHost/node/osc633Parser.ts#L16-L29>`__
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(rows=2, cols=20)
+        >>> term.feed(b"\x1b]133;A\x07\x1b]633;A\x07$ ")
+        >>> len(term.prompt_zones)
+        1
+        """
         self._before_mutate()
         scr = self._screens.active
         if not self._screens.active_is_alt:
