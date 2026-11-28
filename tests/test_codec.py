@@ -9,7 +9,8 @@ import sys
 import pytest
 
 from libvt.__main__ import main
-from libvt.codec import explain, format_explain
+from libvt.codec import _C0_NAMES, _CSI_NAMES, _OSC_NAMES, explain, format_explain
+from libvt.modes import DEC_PRIVATE_MASK, Mode
 
 
 def test_explain_disassembles_csi_subparams_osc_dcs_and_hpr_vpr() -> None:
@@ -57,3 +58,28 @@ def test_cli_subcommands_file_and_stdin(
     )
     assert main(["strip"]) == 0
     assert capsys.readouterr().out == "piped\n"
+
+
+def test_codec_conformance_tables_cover_all_modes_and_documented_osc() -> None:
+    """Every ``Mode`` enum member and documented ``OSC`` code disassembles cleanly."""
+    for mode in Mode:
+        raw = int(mode)
+        if raw & DEC_PRIVATE_MASK:
+            num = raw & ~DEC_PRIVATE_MASK
+            seq = f"\x1b[?{num}h\x1b[?{num}$p".encode("ascii")
+        else:
+            num = raw
+            seq = f"\x1b[{num}h\x1b[{num}$p".encode("ascii")
+        spans = explain(seq)
+        assert len(spans) == 2
+        assert mode.name in spans[0].summary or not (raw & DEC_PRIVATE_MASK)
+        assert mode.name in spans[1].summary
+
+    for osc_code, expected_label in _OSC_NAMES.items():
+        spans = explain(f"\x1b]{osc_code};probe\x1b\\".encode("ascii"))
+        assert len(spans) == 1
+        assert spans[0].kind == "OSC"
+        assert spans[0].mnemonic == expected_label
+
+    assert len(_C0_NAMES) >= 9
+    assert {"CUP", "SGR", "DECSTBM", "XTWINOPS", "REP"} <= set(_CSI_NAMES.values())

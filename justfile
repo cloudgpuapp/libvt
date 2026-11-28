@@ -16,6 +16,14 @@ default:
 test *args:
     uv run pytest {{ args }}
 
+# Run tests under branch coverage (traces before pytest11 imports libvt)
+[group: 'test']
+cov *args:
+    uv run python -m coverage erase
+    uv run python -m coverage run --branch --source=libvt -m pytest {{ args }}
+    uv run python -m coverage combine
+    uv run python -m coverage report
+
 # Run tests then start continuous testing with pytest-watcher
 [group: 'test']
 start:

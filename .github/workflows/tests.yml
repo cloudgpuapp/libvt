@@ -36,7 +36,14 @@ jobs:
       - name: Type check (ty)
         run: uv run ty check --output-format github
       - name: Tests (pytest)
+        if: matrix.python-version != '3.14'
         run: uv run pytest -m ""
+      - name: Tests + Branch Coverage (coverage run -m pytest)
+        if: matrix.python-version == '3.14'
+        run: |
+          uv run python -m coverage run --branch --source=libvt -m pytest -m ""
+          uv run python -m coverage combine
+          uv run python -m coverage report
 
   test-macos:
     runs-on: macos-latest
