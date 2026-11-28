@@ -35,6 +35,7 @@ from libvt._ucd import (
     SAFE_NARROW_BMP_RE,
     WidthRole,
     char_width,
+    display_width,
     init_cluster_state,
     sanitize_terminal_text,
     step_cluster,
@@ -51,6 +52,7 @@ from libvt.config import (
     Limits,
     Policy,
     Profile,
+    RisAltScreenBehavior,
 )
 from libvt.events import (
     Bell,
@@ -558,6 +560,7 @@ def _make_snapshot(
     placements: tuple[ImagePlacement, ...] = (),
     scrolled_total: int | None = None,
     evicted_total: int | None = None,
+    profile: Profile = DEFAULT_PROFILE,
 ) -> Snapshot:
     snap = object.__new__(Snapshot)
     object.__setattr__(snap, "_frozen", False)
@@ -565,6 +568,7 @@ def _make_snapshot(
     hist_obj = _FrozenHistory.from_sequence(history)
     snap._history = hist_obj
     snap._cols = cols
+    snap._profile = profile
     eff_scrolled = (
         (0 if active_is_alt else len(hist_obj))
         if scrolled_total is None
@@ -632,6 +636,7 @@ class Snapshot:
         "_evicted_total",
         "_frozen",
         "_history",
+        "_profile",
         "_rows",
         "_scrolled_total",
         "active_is_alt",
@@ -652,6 +657,7 @@ class Snapshot:
     _evicted_total: int
     _frozen: bool
     _history: _FrozenHistory
+    _profile: Profile
     _rows: tuple[_Row, ...]
     _scrolled_total: int
     active_is_alt: bool
@@ -1139,8 +1145,8 @@ class Formatter:
     def _render_html(self, snapshot: Snapshot) -> str:
         lines: list[str] = ['<pre class="libvt-screen">']
         allow_unsafe = self.policy.allow_unsafe_uris
-        def_fg = self.profile.fg_rgb
-        def_bg = self.profile.bg_rgb
+        def_fg = self.profile.queries.fg_rgb
+        def_bg = self.profile.queries.bg_rgb
         ul_styles = {
             UnderlineStyle.DOUBLE: "double",
             UnderlineStyle.CURLY: "wavy",
@@ -1443,11 +1449,11 @@ class Terminal:
             cols=cols,
             scrollback=scrollback,
             keyboard_stack_depth=limits.max_keyboard_stack,
-            cell_height_px=profile.cell_height_px,
+            cell_height_px=profile.screen.cell_height_px,
             max_images=limits.max_images,
             max_placements=limits.max_placements,
             max_image_dimension=limits.max_image_dimension,
-            top_margin_scrolls_to_history=profile.top_margin_scrolls_to_history,
+            top_margin_scrolls_to_history=profile.screen.top_margin_scrolls_to_history,
             on_mutate=self._on_screen_mutate,
         )
         self._modes = ModeState(
@@ -1458,7 +1464,7 @@ class Terminal:
             self._modes._enabled.add(Mode.LNM)
         self._parser = Parser(
             encoding=encoding,
-            tmux_window_rename=profile.tmux_window_rename,
+            tmux_window_rename=profile.screen.allow_esc_k_title,
             abort_dispatch_osc=policy.abort_dispatch_osc,
             limits=limits,
         )
@@ -1472,7 +1478,7 @@ class Terminal:
         self._cell_ext: _CellExt | None = None
         def_g: tuple[Charset, Charset, Charset, Charset] = (
             "B",
-            profile.default_g1_charset,
+            profile.screen.default_g1_charset,
             "B",
             "B",
         )
@@ -1490,9 +1496,9 @@ class Terminal:
         self._pending_prepend: str = ""
         self._title: str = ""
         self._window_name: str = ""
-        self._fg_rgb: tuple[int, int, int] = profile.fg_rgb
-        self._bg_rgb: tuple[int, int, int] = profile.bg_rgb
-        self._cursor_rgb: tuple[int, int, int] = profile.cursor_rgb
+        self._fg_rgb: tuple[int, int, int] = profile.queries.fg_rgb
+        self._bg_rgb: tuple[int, int, int] = profile.queries.bg_rgb
+        self._cursor_rgb: tuple[int, int, int] = profile.queries.cursor_rgb
         self._palette_overrides: dict[int, tuple[int, int, int]] = {}
         self._title_stack: list[str] = []
         self._cwd: str = ""
@@ -1757,6 +1763,7 @@ class Terminal:
             placements=scr.placements,
             scrolled_total=scr._scrolled_total,
             evicted_total=scr._evicted_total,
+            profile=self._profile,
         )
 
     def _live_sync_token(
@@ -2039,8 +2046,8 @@ class Terminal:
             kitty_flags=self.kitty_keyboard_flags,
             modify_other_keys=self.modify_other_keys,
             active_is_alt=self._screens.active_is_alt,
-            cell_width_px=self._profile.cell_width_px,
-            cell_height_px=self._profile.cell_height_px,
+            cell_width_px=self._profile.screen.cell_width_px,
+            cell_height_px=self._profile.screen.cell_height_px,
         )
 
     def expire_synchronized_output(
@@ -2133,7 +2140,7 @@ class Terminal:
         if isinstance(rows, bool) or isinstance(cols, bool) or rows < 1 or cols < 1:
             msg = f"rows and cols must be >= 1, got ({rows!r}, {cols!r})"
             raise ValueError(msg)
-        eff_reflow = self._profile.reflow_on_resize if reflow is None else reflow
+        eff_reflow = self._profile.screen.reflow_on_resize if reflow is None else reflow
         self._before_mutate()
         self._clear_cluster_anchor()
         old_zones = tuple(self._prompt_zones)
@@ -2189,8 +2196,8 @@ class Terminal:
         self._generation += 1
         self._epoch += 1
         if self._modes.is_set(Mode.IN_BAND_RESIZE):
-            px_h = rows * max(0, self._profile.cell_height_px)
-            px_w = cols * max(0, self._profile.cell_width_px)
+            px_h = rows * max(0, self._profile.screen.cell_height_px)
+            px_w = cols * max(0, self._profile.screen.cell_width_px)
             self._emit_reply(f"\x1b[48;{rows};{cols};{px_h};{px_w}t".encode("ascii"))
             self._emit_event(InBandResize(rows=rows, cols=cols))
 
@@ -2205,7 +2212,7 @@ class Terminal:
         self._clear_cluster_anchor()
         def_g: tuple[Charset, Charset, Charset, Charset] = (
             "B",
-            self._profile.default_g1_charset,
+            self._profile.screen.default_g1_charset,
             "B",
             "B",
         )
@@ -2241,13 +2248,22 @@ class Terminal:
             scr._pending_wrap = False
             scr._modify_other_keys = 0
             self._palette_overrides.clear()
-            if self._profile.separate_alt_save_cursor:
+            if self._profile.screen.separate_alt_save_cursor:
                 self._saved_decsc = _SavedCursor(g_sets=def_g)
             elif self._screens.active_is_alt:
                 self._saved_alt = _SavedCursor(g_sets=def_g)
             else:
                 self._saved_primary = _SavedCursor(g_sets=def_g)
         else:
+            keep_alt = (
+                self._screens.active_is_alt
+                and self._profile.screen.ris_alt_screen
+                == RisAltScreenBehavior.KEEP_ACTIVE_SCREEN
+            )
+            prev_alt_mode = next(
+                iter(self._modes.enabled_modes() & ALT_SCREEN_MODES),
+                Mode.ALT_SCREEN,
+            )
             self._modes = ModeState(
                 on_mutate=self._before_mutate,
                 on_set_mode=self._intercept_mode_set,
@@ -2260,23 +2276,32 @@ class Terminal:
             self._epoch += 1
             self._parser.reset()
             self._passthrough_parser = None
-            self._screens.active_is_alt = False
-            self._screens.primary.reset()
-            self._screens.alternate.reset()
-            self._saved_primary = _SavedCursor(g_sets=def_g)
-            self._saved_alt = _SavedCursor(g_sets=def_g)
-            self._saved_decsc = _SavedCursor(g_sets=def_g)
-            self._has_alt_saved = False
+            if keep_alt:
+                self._screens.alternate.reset()
+                self._saved_alt = _SavedCursor(g_sets=def_g)
+                self._saved_decsc = _SavedCursor(g_sets=def_g)
+                self._modes.sync_alt_screen(
+                    active_is_alt=True,
+                    entered_via=prev_alt_mode,
+                )
+            else:
+                self._screens.active_is_alt = False
+                self._screens.primary.reset()
+                self._screens.alternate.reset()
+                self._saved_primary = _SavedCursor(g_sets=def_g)
+                self._saved_alt = _SavedCursor(g_sets=def_g)
+                self._saved_decsc = _SavedCursor(g_sets=def_g)
+                self._has_alt_saved = False
+                self._prompt_zones.clear()
             self._title = ""
             self._window_name = ""
-            self._fg_rgb = self._profile.fg_rgb
-            self._bg_rgb = self._profile.bg_rgb
-            self._cursor_rgb = self._profile.cursor_rgb
+            self._fg_rgb = self._profile.queries.fg_rgb
+            self._bg_rgb = self._profile.queries.bg_rgb
+            self._cursor_rgb = self._profile.queries.cursor_rgb
             self._palette_overrides.clear()
             self._title_stack.clear()
             self._cwd = ""
             self._cwd_uri = ""
-            self._prompt_zones.clear()
             self._status_store.reset()
             self._aux_revision += 1
             self._notify_erase(
@@ -2330,14 +2355,21 @@ class Terminal:
         if mode == Mode.SYNCHRONIZED_OUTPUT:
             self._set_synchronized_output(enabled)
             return True
-        if mode == Mode.DECLRMM and not self._profile.declrmm_enabled and enabled:
+        if (
+            mode == Mode.DECLRMM
+            and not self._profile.screen.declrmm_enabled
+            and enabled
+        ):
             return True
-        if mode == Mode.DECSC_1048 and self._profile.separate_alt_save_cursor:
+        if mode == Mode.DECSC_1048 and self._profile.screen.separate_alt_save_cursor:
             return True
         if (
             mode == Mode.MOUSE_SGR_PIXELS
             and enabled
-            and (self._profile.cell_width_px <= 0 or self._profile.cell_height_px <= 0)
+            and (
+                self._profile.screen.cell_width_px <= 0
+                or self._profile.screen.cell_height_px <= 0
+            )
         ):
             return True
         if mode == Mode.DECTCEM:
@@ -2521,7 +2553,7 @@ class Terminal:
         col = left if carriage_return else scr._cur_col
         keep_wrap = (
             (not carriage_return)
-            and self._profile.pending_wrap_phantom_col
+            and self._profile.screen.pending_wrap_phantom_col
             and scr._pending_wrap
         )
         if scr._cur_row == bottom and left <= scr._cur_col <= right:
@@ -2646,7 +2678,7 @@ class Terminal:
         mode_2027: bool,
     ) -> None:
         pos = start
-        sixel_pol = self._profile.sixel_erase_policy
+        sixel_pol = self._profile.screen.sixel_erase_policy
         gfx = scr._gfx
         has_sixels = gfx is not None and gfx.has_sixels
         while pos < end:
@@ -2754,15 +2786,17 @@ class Terminal:
             )
             return
 
-        vs15_narrows = self._profile.vs15_narrows_wide_emoji
-        vs16_wide = self._profile.vs16_always_wide
+        ambig_w = self._profile.unicode.ambiguous_width
+        vs15_narrows = self._profile.unicode.vs15_narrows_wide_emoji
+        vs16_wide = self._profile.unicode.vs16_always_wide
         max_cluster = self._limits.max_grapheme_codepoints
-        sixel_pol = self._profile.sixel_erase_policy
+        sixel_pol = self._profile.screen.sixel_erase_policy
 
         t_idx = 0
         while t_idx < total:
             if (
-                not insert_mode
+                ambig_w == 1
+                and not insert_mode
                 and not self._pending_prepend
                 and (
                     not mode_2027 or ((self._cluster_state >> 1) & 0x0F) != GCB_PREPEND
@@ -2795,9 +2829,10 @@ class Terminal:
                     mode_2027=mode_2027,
                     vs15_narrows=vs15_narrows,
                     vs16_always_wide=vs16_wide,
+                    ambiguous_width=ambig_w,
                 )
                 if extends:
-                    w_prep = char_width(ch)
+                    w_prep = char_width(ch, ambiguous_width=ambig_w)
                     if w_prep == 0:
                         if len(self._pending_prepend) < max_cluster - 1:
                             self._pending_prepend += ch
@@ -2818,6 +2853,7 @@ class Terminal:
                     mode_2027=mode_2027,
                     vs15_narrows=vs15_narrows,
                     vs16_always_wide=vs16_wide,
+                    ambiguous_width=ambig_w,
                 )
                 if extends:
                     self._cluster_state = next_state
@@ -3000,9 +3036,10 @@ class Terminal:
                     mode_2027=mode_2027,
                     vs15_narrows=vs15_narrows,
                     vs16_always_wide=vs16_wide,
+                    ambiguous_width=ambig_w,
                 )
 
-            width = char_width(ch)
+            width = char_width(ch, ambiguous_width=ambig_w)
             if width == 0:
                 if mode_2027 and ((ucd_lookup(cp) >> 2) & 0x0F) == GCB_PREPEND:
                     self._last_printed_pos = None
@@ -3150,7 +3187,7 @@ class Terminal:
         )
         rev_wrap = self._modes.is_set(Mode.DECAWM) and (
             self._modes.is_set(Mode.REVERSE_WRAP)
-            or self._profile.pending_wrap_phantom_col
+            or self._profile.screen.pending_wrap_phantom_col
         )
         n = max(1, count)
         if scr._pending_wrap and rev_wrap:
@@ -3244,7 +3281,9 @@ class Terminal:
         if restore_decom:
             self._modes.set_mode(Mode.DECOM, enabled=saved.decom)
         restored_wrap = (
-            False if self._profile.pending_wrap_phantom_col else saved.pending_wrap
+            False
+            if self._profile.screen.pending_wrap_phantom_col
+            else saved.pending_wrap
         )
         self._set_cursor(
             scr,
@@ -3255,7 +3294,7 @@ class Terminal:
 
     def _save_cursor(self) -> None:
         saved = self._capture_saved_cursor()
-        if self._profile.separate_alt_save_cursor:
+        if self._profile.screen.separate_alt_save_cursor:
             self._saved_decsc = saved
         elif self._screens.active_is_alt:
             self._saved_alt = saved
@@ -3263,7 +3302,7 @@ class Terminal:
             self._saved_primary = saved
 
     def _restore_cursor(self) -> None:
-        if self._profile.separate_alt_save_cursor:
+        if self._profile.screen.separate_alt_save_cursor:
             saved = self._saved_decsc
         else:
             saved = (
@@ -3288,7 +3327,9 @@ class Terminal:
             elif final == 0x4D:  # ESC M RI
                 self._before_mutate()
                 top, bottom, left, right = self._effective_margins(scr)
-                keep_wrap = self._profile.pending_wrap_phantom_col and scr._pending_wrap
+                keep_wrap = (
+                    self._profile.screen.pending_wrap_phantom_col and scr._pending_wrap
+                )
                 if scr._cur_row == top and left <= scr._cur_col <= right:
                     bce_w, _ = self._bce_pair()
                     scr.scroll_down(
@@ -3360,14 +3401,15 @@ class Terminal:
             self._set_synchronized_output(enabled)
             return
 
-        if mode == Mode.DECLRMM and not self._profile.declrmm_enabled:
+        if mode == Mode.DECLRMM and not self._profile.screen.declrmm_enabled:
             return
 
-        if mode == Mode.DECSC_1048 and self._profile.separate_alt_save_cursor:
+        if mode == Mode.DECSC_1048 and self._profile.screen.separate_alt_save_cursor:
             return
 
         if mode == Mode.MOUSE_SGR_PIXELS and (
-            self._profile.cell_width_px <= 0 or self._profile.cell_height_px <= 0
+            self._profile.screen.cell_width_px <= 0
+            or self._profile.screen.cell_height_px <= 0
         ):
             return
 
@@ -3376,7 +3418,7 @@ class Terminal:
             self._clear_cluster_anchor()
             def_g: tuple[Charset, Charset, Charset, Charset] = (
                 "B",
-                self._profile.default_g1_charset,
+                self._profile.screen.default_g1_charset,
                 "B",
                 "B",
             )
@@ -3395,7 +3437,7 @@ class Terminal:
             elif enabled and self._screens.active_is_alt:
                 if (
                     mode == Mode.ALT_SCREEN
-                    and not self._profile.separate_alt_save_cursor
+                    and not self._profile.screen.separate_alt_save_cursor
                 ):
                     self._saved_alt = self._capture_saved_cursor()
             elif not enabled and self._screens.active_is_alt:
@@ -3409,20 +3451,22 @@ class Terminal:
                 self._epoch += 1
                 self._modes.sync_alt_screen(active_is_alt=False)
                 if mode == Mode.ALT_SCREEN and (
-                    not self._profile.separate_alt_save_cursor or self._has_alt_saved
+                    not self._profile.screen.separate_alt_save_cursor
+                    or self._has_alt_saved
                 ):
                     self._apply_saved_cursor(
                         self._saved_primary,
-                        restore_decom=not self._profile.separate_alt_save_cursor,
+                        restore_decom=not self._profile.screen.separate_alt_save_cursor,
                     )
             elif not enabled:
                 self._modes.sync_alt_screen(active_is_alt=False)
                 if mode == Mode.ALT_SCREEN and (
-                    not self._profile.separate_alt_save_cursor or self._has_alt_saved
+                    not self._profile.screen.separate_alt_save_cursor
+                    or self._has_alt_saved
                 ):
                     self._apply_saved_cursor(
                         self._saved_primary,
-                        restore_decom=not self._profile.separate_alt_save_cursor,
+                        restore_decom=not self._profile.screen.separate_alt_save_cursor,
                     )
             return
 
@@ -3466,7 +3510,7 @@ class Terminal:
             self._before_mutate()
             if (
                 not self._screens.active_is_alt
-                or self._profile.ed3_clears_scrollback_on_alt
+                or self._profile.screen.ed3_clears_scrollback_on_alt
             ):
                 self._screens.primary.clear_history()
             else:
@@ -3481,11 +3525,11 @@ class Terminal:
         cause = EraseCause.DECSED if selective else EraseCause.ED
         c_row = scr._cur_row
         c_col = scr._cur_col
-        phantom = self._profile.pending_wrap_phantom_col and scr._pending_wrap
-        sixel_pol = self._profile.sixel_erase_policy
+        phantom = self._profile.screen.pending_wrap_phantom_col and scr._pending_wrap
+        sixel_pol = self._profile.screen.sixel_erase_policy
         scroll_clear = (
             not selective
-            and self._profile.ed2_scrolls_primary_to_history
+            and self._profile.screen.ed2_scrolls_primary_to_history
             and not self._screens.active_is_alt
             and (mode == 2 or (mode == 0 and c_row == 0 and c_col == 0 and not phantom))
         )
@@ -3594,7 +3638,7 @@ class Terminal:
     ) -> None:
         if mode not in (0, 1, 2):
             return
-        phantom = self._profile.pending_wrap_phantom_col and scr._pending_wrap
+        phantom = self._profile.screen.pending_wrap_phantom_col and scr._pending_wrap
         if mode == 0 and phantom:
             return
         self._before_mutate()
@@ -3602,7 +3646,7 @@ class Terminal:
         cause = EraseCause.DECSEL if selective else EraseCause.EL
         c_row = scr._cur_row
         c_col = scr._cur_col
-        sixel_pol = self._profile.sixel_erase_policy
+        sixel_pol = self._profile.screen.sixel_erase_policy
         if mode == 0:
             scr.heal_before_edit(c_row, c_col, scr.cols)
             scr._rows[c_row].clear_range(
@@ -3682,14 +3726,18 @@ class Terminal:
         scr = self._screens.active
         top, bottom, left, right = self._effective_margins(scr)
 
-        # DA2: CSI > c
+        # DA2: CSI > Ps c
         if prefix == ord(">") and not intermediates and final == ord("c"):
-            self._emit_reply(self._profile.da2)
+            if params.raw_or_default(0, 0) == 0 and self._profile.identity.da2:
+                self._emit_reply(self._profile.identity.da2)
             return
 
         # XTVERSION: CSI > q
         if prefix == ord(">") and not intermediates and final == ord("q"):
-            self._emit_reply(f"\x1bP>|{self._profile.xtversion}\x1b\\".encode("ascii"))
+            if self._profile.identity.xtversion:
+                self._emit_reply(
+                    f"\x1bP>|{self._profile.identity.xtversion}\x1b\\".encode("ascii")
+                )
             return
 
         # Kitty keyboard protocol: CSI > flags u | CSI < n u | CSI = flags;m u | CSI ? u
@@ -3706,13 +3754,15 @@ class Terminal:
         ):
             kbd = scr.keyboard_stack
             if prefix == ord("?"):
-                self._emit_reply(f"\x1b[?{int(kbd.flags)}u".encode("ascii"))
-            elif prefix == ord(">"):
-                kbd.push(params.raw_or_default(0, 0))
-            elif prefix == ord("<"):
-                kbd.pop(params.get(0, 1))
-            elif prefix == ord("="):
-                kbd.set_flags(params.raw_or_default(0, 0), params.get(1, 1))
+                if self._profile.queries.kitty_keyboard_query_enabled:
+                    self._emit_reply(f"\x1b[?{int(kbd.flags)}u".encode("ascii"))
+            elif self._profile.input.kitty_keyboard_enabled:
+                if prefix == ord(">"):
+                    kbd.push(params.raw_or_default(0, 0))
+                elif prefix == ord("<"):
+                    kbd.pop(params.get(0, 1))
+                elif prefix == ord("="):
+                    kbd.set_flags(params.raw_or_default(0, 0), params.get(1, 1))
             return
 
         # DECRQM: CSI ? Ps $ p or CSI Ps $ p
@@ -3722,13 +3772,13 @@ class Terminal:
             private = prefix == ord("?")
             code = params.raw_or_default(0, 0)
             if private and (
-                (code == 69 and not self._profile.declrmm_enabled)
-                or (code == 1048 and self._profile.separate_alt_save_cursor)
+                (code == 69 and not self._profile.screen.declrmm_enabled)
+                or (code == 1048 and self._profile.screen.separate_alt_save_cursor)
                 or (
                     code == 1016
                     and (
-                        self._profile.cell_width_px <= 0
-                        or self._profile.cell_height_px <= 0
+                        self._profile.screen.cell_width_px <= 0
+                        or self._profile.screen.cell_height_px <= 0
                     )
                 )
             ):
@@ -3747,7 +3797,7 @@ class Terminal:
 
         # DECSTR: CSI ! p
         if prefix == 0 and intermediates == b"!" and final == ord("p"):
-            if self._profile.decstr_enabled:
+            if self._profile.screen.decstr_enabled:
                 self.reset(soft=True)
             return
 
@@ -3799,7 +3849,8 @@ class Terminal:
                     phantom_extra = (
                         1
                         if (
-                            self._profile.pending_wrap_phantom_col and scr._pending_wrap
+                            self._profile.screen.pending_wrap_phantom_col
+                            and scr._pending_wrap
                         )
                         else 0
                     )
@@ -3815,11 +3866,15 @@ class Terminal:
                     )
                     self._emit_reply(f"\x1b[?{r_out};{c_out}R".encode("ascii"))
                 elif ps == 996 and self._policy.allow_color_queries:
-                    scheme = self._profile.color_scheme
+                    scheme = self._profile.queries.color_scheme
                     self._emit_reply(f"\x1b[?997;{int(scheme)}n".encode("ascii"))
                     self._emit_event(ColorSchemeQueried(scheme=scheme))
             elif final == ord("m"):  # XTQMODKEYS: CSI ? Pp m
-                if len(params.values) == 1 and params.raw_or_default(0, -1) == 4:
+                if (
+                    self._profile.input.modify_other_keys_enabled
+                    and len(params.values) == 1
+                    and params.raw_or_default(0, -1) == 4
+                ):
                     self._emit_reply(
                         f"\x1b[>4;{scr._modify_other_keys}m".encode("ascii"),
                     )
@@ -3830,6 +3885,8 @@ class Terminal:
 
         if prefix != 0:
             if prefix == ord(">") and final == ord("m"):
+                if not self._profile.input.modify_other_keys_enabled:
+                    return
                 if not params.values:
                     if scr._modify_other_keys != 0:
                         self._before_mutate()
@@ -3852,12 +3909,16 @@ class Terminal:
                 return
             if prefix == ord(">") and final == ord("n"):
                 if (
-                    not params.values
-                    or (
-                        len(params.values) == 1
-                        and params.raw_or_default(0, -1) in (0, 4)
+                    self._profile.input.modify_other_keys_enabled
+                    and (
+                        not params.values
+                        or (
+                            len(params.values) == 1
+                            and params.raw_or_default(0, -1) in (0, 4)
+                        )
                     )
-                ) and scr._modify_other_keys != 0:
+                    and scr._modify_other_keys != 0
+                ):
                     self._before_mutate()
                     scr._modify_other_keys = 0
                 return
@@ -3929,7 +3990,7 @@ class Terminal:
                     break
             self._set_cursor(scr, c_row, col_iter, pending_wrap=False)
         elif ch_final == "a":  # HPR
-            if not self._profile.hpr_vpr_enabled:
+            if not self._profile.screen.hpr_vpr_enabled:
                 return
             n = params.get(0, 1)
             ceil = right if self._modes.is_set(Mode.DECOM) else scr.cols - 1
@@ -3940,10 +4001,12 @@ class Terminal:
                 target_r = min(bottom, top + row_1 - 1)
             else:
                 target_r = min(scr.rows - 1, row_1 - 1)
-            keep_wrap = self._profile.pending_wrap_phantom_col and scr._pending_wrap
+            keep_wrap = (
+                self._profile.screen.pending_wrap_phantom_col and scr._pending_wrap
+            )
             self._set_cursor(scr, max(0, target_r), c_col, pending_wrap=keep_wrap)
         elif ch_final == "e":  # VPR
-            if not self._profile.hpr_vpr_enabled:
+            if not self._profile.screen.hpr_vpr_enabled:
                 return
             n = params.get(0, 1)
             ceil = bottom if self._modes.is_set(Mode.DECOM) else scr.rows - 1
@@ -3963,7 +4026,7 @@ class Terminal:
         elif ch_final == "K":  # EL
             self._erase_line(scr, params.raw_or_default(0, 0), selective=False)
         elif ch_final == "X":  # ECH
-            if self._profile.pending_wrap_phantom_col and scr._pending_wrap:
+            if self._profile.screen.pending_wrap_phantom_col and scr._pending_wrap:
                 return
             self._before_mutate()
             n = min(scr.cols - c_col, params.get(0, 1))
@@ -3979,12 +4042,12 @@ class Terminal:
                     rows=1,
                     cols=n,
                     scrolled_total=scr._scrolled_total,
-                    policy=self._profile.sixel_erase_policy,
+                    policy=self._profile.screen.sixel_erase_policy,
                 )
             self._notify_erase(Rect(c_row, c_col, 1, n), EraseCause.ECH)
             self._set_cursor(scr, c_row, c_col, pending_wrap=False)
         elif ch_final == "@":  # ICH
-            if self._profile.pending_wrap_phantom_col and scr._pending_wrap:
+            if self._profile.screen.pending_wrap_phantom_col and scr._pending_wrap:
                 return
             self._before_mutate()
             if left <= c_col <= right:
@@ -4006,11 +4069,11 @@ class Terminal:
                         rows=1,
                         cols=right - c_col + 1,
                         scrolled_total=scr._scrolled_total,
-                        policy=self._profile.sixel_erase_policy,
+                        policy=self._profile.screen.sixel_erase_policy,
                     )
             self._set_cursor(scr, c_row, c_col, pending_wrap=False)
         elif ch_final == "P":  # DCH
-            if self._profile.pending_wrap_phantom_col and scr._pending_wrap:
+            if self._profile.screen.pending_wrap_phantom_col and scr._pending_wrap:
                 return
             self._before_mutate()
             if left <= c_col <= right:
@@ -4041,7 +4104,7 @@ class Terminal:
                         rows=1,
                         cols=right - c_col + 1,
                         scrolled_total=scr._scrolled_total,
-                        policy=self._profile.sixel_erase_policy,
+                        policy=self._profile.screen.sixel_erase_policy,
                     )
             self._set_cursor(scr, c_row, c_col, pending_wrap=False)
         elif ch_final == "L":  # IL
@@ -4050,8 +4113,8 @@ class Terminal:
                 n = params.get(0, 1)
                 bce_w, _ = self._bce_pair()
                 keep_wrap = (
-                    not self._profile.il_dl_resets_col
-                    and self._profile.pending_wrap_phantom_col
+                    not self._profile.screen.il_dl_resets_col
+                    and self._profile.screen.pending_wrap_phantom_col
                     and scr._pending_wrap
                 )
                 scr.scroll_down(
@@ -4067,7 +4130,7 @@ class Terminal:
                     Rect(c_row, left, min(n, bottom - c_row + 1), right - left + 1),
                     EraseCause.SCROLL,
                 )
-                target_col = left if self._profile.il_dl_resets_col else c_col
+                target_col = left if self._profile.screen.il_dl_resets_col else c_col
                 self._set_cursor(scr, c_row, target_col, pending_wrap=keep_wrap)
         elif ch_final == "M":  # DL
             if top <= c_row <= bottom and left <= c_col <= right:
@@ -4075,8 +4138,8 @@ class Terminal:
                 n = params.get(0, 1)
                 bce_w, _ = self._bce_pair()
                 keep_wrap = (
-                    not self._profile.il_dl_resets_col
-                    and self._profile.pending_wrap_phantom_col
+                    not self._profile.screen.il_dl_resets_col
+                    and self._profile.screen.pending_wrap_phantom_col
                     and scr._pending_wrap
                 )
                 scr.scroll_up(
@@ -4098,7 +4161,7 @@ class Terminal:
                     ),
                     EraseCause.SCROLL,
                 )
-                target_col = left if self._profile.il_dl_resets_col else c_col
+                target_col = left if self._profile.screen.il_dl_resets_col else c_col
                 self._set_cursor(scr, c_row, target_col, pending_wrap=keep_wrap)
         elif ch_final == "S":  # SU
             self._before_mutate()
@@ -4154,11 +4217,23 @@ class Terminal:
         elif ch_final == "b":  # REP
             if prev_printed:
                 count = min(self._limits.max_rep_count, params.get(0, 1))
-                if not self._profile.rep_wraps and self._modes.is_set(Mode.DECAWM):
-                    if scr._pending_wrap and self._profile.pending_wrap_phantom_col:
+                if not self._profile.screen.rep_wraps and self._modes.is_set(
+                    Mode.DECAWM
+                ):
+                    if (
+                        scr._pending_wrap
+                        and self._profile.screen.pending_wrap_phantom_col
+                    ):
                         self._last_printed = prev_printed
                     else:
-                        w = max(1, char_width(prev_printed[0]))
+                        w = max(
+                            1,
+                            display_width(
+                                prev_printed,
+                                mode_2027=self._modes.is_set(Mode.GRAPHEME_CLUSTERING),
+                                profile=self._profile,
+                            ),
+                        )
                         max_c = right if c_col <= right else scr.cols - 1
                         avail_cols = max_c - c_col + 1
                         fit = max(0, avail_cols // w)
@@ -4208,7 +4283,7 @@ class Terminal:
                             sr.top if decom else 0,
                             l_clamped if decom else 0,
                         )
-            elif not self._profile.declrmm_enabled or not params.values:
+            elif not self._profile.screen.declrmm_enabled or not params.values:
                 self._save_cursor()
         elif ch_final == "u":  # SCORC
             self._restore_cursor()
@@ -4219,8 +4294,8 @@ class Terminal:
             elif mode == 3:
                 scr.clear_all_tabstops()
         elif ch_final == "c":  # DA1
-            if params.raw_or_default(0, 0) == 0:
-                self._emit_reply(self._profile.da1)
+            if params.raw_or_default(0, 0) == 0 and self._profile.identity.da1:
+                self._emit_reply(self._profile.identity.da1)
         elif ch_final == "n":  # DSR
             ps = params.raw_or_default(0, 0)
             if ps == 5:
@@ -4228,7 +4303,10 @@ class Terminal:
             elif ps == 6:
                 phantom_extra = (
                     1
-                    if (self._profile.pending_wrap_phantom_col and scr._pending_wrap)
+                    if (
+                        self._profile.screen.pending_wrap_phantom_col
+                        and scr._pending_wrap
+                    )
                     else 0
                 )
                 r_out = (
@@ -4245,12 +4323,12 @@ class Terminal:
             if op == 18:  # report text area size in chars
                 self._emit_reply(f"\x1b[8;{scr.rows};{scr.cols}t".encode("ascii"))
             elif op == 14:  # report text area size in pixels
-                px_h = scr.rows * max(0, self._profile.cell_height_px)
-                px_w = scr.cols * max(0, self._profile.cell_width_px)
+                px_h = scr.rows * max(0, self._profile.screen.cell_height_px)
+                px_w = scr.cols * max(0, self._profile.screen.cell_width_px)
                 self._emit_reply(f"\x1b[4;{px_h};{px_w}t".encode("ascii"))
             elif op == 16:  # report cell size in pixels
-                ch_px = max(0, self._profile.cell_height_px)
-                cw_px = max(0, self._profile.cell_width_px)
+                ch_px = max(0, self._profile.screen.cell_height_px)
+                cw_px = max(0, self._profile.screen.cell_width_px)
                 self._emit_reply(f"\x1b[6;{ch_px};{cw_px}t".encode("ascii"))
             elif op == 21 and self._policy.allow_title_report:
                 safe_title = "".join(
@@ -4487,13 +4565,13 @@ class Terminal:
                 self._palette_overrides.clear()
         elif code == 110:
             if not data:
-                self._fg_rgb = self._profile.fg_rgb
+                self._fg_rgb = self._profile.queries.fg_rgb
         elif code == 111:
             if not data:
-                self._bg_rgb = self._profile.bg_rgb
+                self._bg_rgb = self._profile.queries.bg_rgb
         elif code == 112:
             if not data:
-                self._cursor_rgb = self._profile.cursor_rgb
+                self._cursor_rgb = self._profile.queries.cursor_rgb
         elif code == 52:
             semi = data.find(b";")
             if semi == -1:
@@ -4549,7 +4627,7 @@ class Terminal:
                     )
         elif code == 7501:
             if data == b"?":
-                cap = self._profile.osc_7501_capabilities
+                cap = self._profile.identity.osc_7501_capabilities
                 if self._policy.allow_program_status_query and cap:
                     self._emit_reply(f"\x1b]7501;{cap}".encode("ascii") + out_term)
                 return
@@ -4625,12 +4703,14 @@ class Terminal:
         self._last_printed = ""
         # DECRQSS: DCS $ q <req> ST
         if prefix == 0 and intermediates == b"$" and final == ord("q"):
-            self._handle_decrqss(data)
+            if self._profile.queries.decrqss_enabled:
+                self._handle_decrqss(data)
             return
 
         # XTGETTCAP: DCS + q <hex-names> ST
         if prefix == 0 and intermediates == b"+" and final == ord("q"):
-            self._handle_xtgettcap(data)
+            if self._profile.queries.xtgettcap_enabled:
+                self._handle_xtgettcap(data)
             return
 
         # tmux passthrough: DCS tmux; ESC ESC ... ST (final='t', data=b"mux;...")
@@ -4649,7 +4729,7 @@ class Terminal:
                     if self._passthrough_parser is None:
                         self._passthrough_parser = Parser(
                             encoding=self._encoding,
-                            tmux_window_rename=self._profile.tmux_window_rename,
+                            tmux_window_rename=self._profile.screen.allow_esc_k_title,
                             abort_dispatch_osc=self._policy.abort_dispatch_osc,
                             limits=self._limits,
                         )
@@ -4657,7 +4737,7 @@ class Terminal:
                 else:
                     inner_parser = Parser(
                         encoding=self._encoding,
-                        tmux_window_rename=self._profile.tmux_window_rename,
+                        tmux_window_rename=self._profile.screen.allow_esc_k_title,
                         abort_dispatch_osc=self._policy.abort_dispatch_osc,
                         limits=self._limits,
                     )
@@ -4682,8 +4762,8 @@ class Terminal:
                     data,
                     col=anchor_c,
                     screen_cols=scr.cols,
-                    cell_width_px=self._profile.cell_width_px,
-                    cell_height_px=self._profile.cell_height_px,
+                    cell_width_px=self._profile.screen.cell_width_px,
+                    cell_height_px=self._profile.screen.cell_height_px,
                 )
                 if prepared is not None:
                     w_px, h_px, s_rows, s_cols = prepared
@@ -4773,8 +4853,8 @@ class Terminal:
                         screen_cols=scr.cols,
                         scrolled_total_getter=lambda: scr._scrolled_total,
                         scrolled_total=scr._scrolled_total,
-                        cell_width_px=self._profile.cell_width_px,
-                        cell_height_px=self._profile.cell_height_px,
+                        cell_width_px=self._profile.screen.cell_width_px,
+                        cell_height_px=self._profile.screen.cell_height_px,
                         min_row=(top if in_margins else 0),
                         advance_cursor=_advance_kitty,
                     )

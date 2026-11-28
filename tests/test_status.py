@@ -7,7 +7,7 @@ import base64
 import pytest
 
 import libvt
-from libvt.config import Policy, Profile
+from libvt.config import Policy, Profile, QueryBehavior
 from libvt.events import (
     ClipboardWrite,
     ColorSchemeQueried,
@@ -86,7 +86,7 @@ def test_osc_133_osc_7_osc_52_queries_and_tmux_passthrough() -> None:
         rows=3,
         cols=20,
         scrollback=20,
-        profile=Profile(color_scheme=libvt.ColorScheme.LIGHT),
+        profile=Profile(queries=QueryBehavior(color_scheme=libvt.ColorScheme.LIGHT)),
         record_events=True,
     )
     for idx in range(4):

@@ -5,9 +5,10 @@ from __future__ import annotations
 import pytest
 
 import libvt
+from libvt.config import Profile, UnicodeBehavior
 from libvt.pytest_plugin import TerminalFactory
 from libvt.terminal import FlightRecorder, Terminal
-from libvt.testing import assert_screen, assert_screen_box
+from libvt.testing import assert_screen, assert_screen_box, format_screen_box
 
 
 def test_pytest_fixtures_and_assert_screen_literal_borders(
@@ -76,3 +77,18 @@ def test_assert_screen_box_wide_soft_wrap_and_bidi_diagnostics(
     msg = str(exc_info.value)
     assert "\\u202e" in msg
     assert "Flight Recorder:" in msg
+
+
+def test_assert_screen_and_box_honor_profile_ambiguous_width() -> None:
+    """``assert_screen_box`` and ``assert_screen`` measure ``EA=A`` via ``Profile``."""
+    cjk = Profile(unicode=UnicodeBehavior(ambiguous_width=2))
+    term = Terminal(rows=1, cols=4, profile=cjk)
+    term.feed_str("A±B")
+    boxed = format_screen_box(term)
+    assert boxed == "┌────┐\n│A±B│\n└────┘"
+    assert_screen_box(term, boxed)
+    assert_screen_box(term.snapshot(), boxed)
+
+    with pytest.raises(AssertionError) as exc_info:
+        assert_screen(term.snapshot(), "AΩX")
+    assert "│AΩX│" in str(exc_info.value)

@@ -1099,7 +1099,7 @@ def decode_tmux_capture(
             pending_wrap=term.screens.primary._pending_wrap,
             style=DEFAULT_STYLE,
             decom=False,
-            g_sets=("B", profile.default_g1_charset, "B", "B"),
+            g_sets=("B", profile.screen.default_g1_charset, "B", "B"),
             gl=0,
             protected=False,
         )
@@ -1172,7 +1172,7 @@ def decode_tmux_capture(
     active._cur_col = meta.clamped_cursor_col
     active._pending_wrap = meta.pending_wrap
 
-    term._g_sets = ["B", profile.default_g1_charset, "B", "B"]
+    term._g_sets = ["B", profile.screen.default_g1_charset, "B", "B"]
     term._gl = 0
     term._single_shift = None
     term._style = DEFAULT_STYLE

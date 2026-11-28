@@ -11,9 +11,10 @@ import pytest
 
 import libvt
 from libvt._ucd import WidthRole
-from libvt.config import DEFAULT_PROFILE, XTERM_PROFILE, Profile
+from libvt.config import DEFAULT_PROFILE, Profile
 from libvt.events import InBandResize
 from libvt.modes import Mode
+from libvt.profiles import XTERM_PROFILE
 from libvt.style import AnsiColor
 
 

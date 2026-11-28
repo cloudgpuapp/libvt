@@ -204,7 +204,9 @@ def test_xtmodkeys_alternate_scroll_1007_and_sgr_pixel_1016() -> None:
     strict_t = libvt.Terminal(
         rows=4,
         cols=10,
-        profile=libvt.Profile(cell_width_px=0, cell_height_px=0),
+        profile=libvt.Profile(
+            screen=libvt.ScreenBehavior(cell_width_px=0, cell_height_px=0)
+        ),
         policy=Policy(strict=True),
     )
     strict_t.feed(b"\x1b[>1;2m\x1b[>4;2m\x1b[?1049h")

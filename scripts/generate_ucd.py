@@ -209,6 +209,7 @@ def build_tables(ucd_dir: pathlib.Path) -> tuple[bytes, bytes]:
             else:
                 width = 1
 
+            ea_ambig = 1 if (width == 1 and eaw == "A" and cp != 0xFFFD) else 0
             entry = (
                 width
                 | (gcb << 2)
@@ -217,6 +218,7 @@ def build_tables(ucd_dir: pathlib.Path) -> tuple[bytes, bytes]:
                 | ((1 if cp in emoji_mod else 0) << 9)
                 | ((1 if cp in vs_bases else 0) << 10)
                 | ((1 if cp in BIDI_SPOOF else 0) << 11)
+                | (ea_ambig << 12)
             )
             words.append(entry.to_bytes(2, "little"))
 
@@ -326,6 +328,7 @@ Packed 16-bit entry layout in ``_STAGE2``:
 - bit ``9``: ``Emoji_Modifier``
 - bit ``10``: ``emoji-variation-sequences.txt`` ``FE0E``/``FE0F`` base
 - bit ``11``: BiDi control / spoofing codepoint
+- bit ``12``: ``East_Asian_Width=A`` Ambiguous (excluding ``U+FFFD``)
 """
 
 from __future__ import annotations
@@ -339,7 +342,7 @@ import typing as t
 import zlib
 
 if t.TYPE_CHECKING:
-    from libvt.config import Profile
+    from libvt.config import AmbiguousWidth, Profile
 
 
 class WidthRole(enum.IntEnum):
@@ -375,6 +378,7 @@ EXT_PICT_BIT = 1 << 8
 EMOJI_MOD_BIT = 1 << 9
 EMOJI_VS_BASE_BIT = 1 << 10
 BIDI_SPOOF_BIT = 1 << 11
+EA_AMBIGUOUS_BIT = 1 << 12
 
 CLUSTER_NONE = 0
 _ACTIVE_BIT = 1
@@ -449,12 +453,45 @@ def init_cluster_state(cp: int, *, mode_2027: bool = True) -> int:
     return _pack_state(gcb, ri_odd, ep, incb_st, vs_b, has_sp, 0)
 
 
-def char_width(ch: str) -> int:
-    """Return default terminal column width (``0``, ``1``, or ``2``) for *ch*."""
+def char_width(ch: str, *, ambiguous_width: AmbiguousWidth = 1) -> int:
+    """Return terminal column width (``0``, ``1``, or ``2``) for *ch*.
+
+    Parameters
+    ----------
+    ch : str
+        Single Unicode character to measure.
+    ambiguous_width : AmbiguousWidth
+        Cell width assigned to ``East_Asian_Width=A`` Ambiguous characters
+        excluding ``U+FFFD`` (``1`` Western default, ``2`` CJK legacy).
+
+    Returns
+    -------
+    int
+        Column width in ``{{0, 1, 2}}``.
+
+    References
+    ----------
+    - `Unicode Standard Annex #11 — East Asian Width
+      <https://www.unicode.org/reports/tr11/>`__
+    - `tmux/tmux utf8.c (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/utf8.c#L558-L590>`__
+
+    Examples
+    --------
+    >>> from libvt._ucd import char_width
+    >>> char_width("a"), char_width("日")
+    (1, 2)
+    >>> char_width("Ω", ambiguous_width=1), char_width("Ω", ambiguous_width=2)
+    (1, 2)
+    """
     cp = ord(ch)
     if 0x20 <= cp <= 0x7E:
         return 1
-    return ucd_lookup(cp) & 0b11
+    entry = ucd_lookup(cp)
+    w = entry & 0b11
+    if w == 1 and ambiguous_width == 2 and (entry & EA_AMBIGUOUS_BIT):
+        return 2
+    return w
 
 
 def step_cluster(
@@ -464,6 +501,7 @@ def step_cluster(
     mode_2027: bool,
     vs15_narrows: bool = True,
     vs16_always_wide: bool = False,
+    ambiguous_width: AmbiguousWidth = 1,
 ) -> tuple[bool, int, int]:
     """Evaluate UAX #29 continuation between *prev_state* and codepoint *cp*.
 
@@ -481,6 +519,8 @@ def step_cluster(
     incb = (entry >> 6) & 0x03
     ep = bool(entry & EXT_PICT_BIT)
     w = entry & 0b11
+    if w == 1 and ambiguous_width == 2 and (entry & EA_AMBIGUOUS_BIT):
+        w = 2
 
     if prev_state & _ACTIVE_BIT:
         prev_g = (prev_state >> 1) & 0x0F
@@ -627,11 +667,50 @@ def display_width(
     mode_2027: bool = True,
     profile: Profile | None = None,
 ) -> int:
-    """Return rendered terminal column width of *text*."""
+    """Return rendered terminal column width of *text*.
+
+    Parameters
+    ----------
+    text : str
+        Unicode string to measure across extended grapheme clusters.
+    mode_2027 : bool
+        When ``True`` (default), apply DEC ``?2027`` UAX #29 clustering and
+        emoji variation-selector width overrides.
+    profile : Profile | None
+        Optional :class:`~libvt.config.Profile` supplying
+        :attr:`~libvt.config.Profile.unicode` width settings.
+
+    Returns
+    -------
+    int
+        Total occupied terminal columns.
+
+    References
+    ----------
+    - `Unicode Standard Annex #11 — East Asian Width
+      <https://www.unicode.org/reports/tr11/>`__
+    - `Unicode Standard Annex #29 — Text Segmentation
+      <https://www.unicode.org/reports/tr29/>`__
+    - `ghostty-org/ghostty src/terminal/modes.zig (v1.4.0)
+      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L403>`__
+
+    Examples
+    --------
+    >>> from libvt._ucd import display_width
+    >>> from libvt.config import Profile, UnicodeBehavior
+    >>> display_width("日本")
+    4
+    >>> cjk = Profile(unicode=UnicodeBehavior(ambiguous_width=2))
+    >>> display_width("αβ", profile=cjk)
+    4
+    """
     if text.isascii():
         return sum(1 for ch in text if " " <= ch <= "~")
-    vs15_narrows = profile.vs15_narrows_wide_emoji if profile is not None else True
-    vs16_wide = profile.vs16_always_wide if profile is not None else False
+    ambig_w = profile.unicode.ambiguous_width if profile is not None else 1
+    vs15_narrows = (
+        profile.unicode.vs15_narrows_wide_emoji if profile is not None else True
+    )
+    vs16_wide = profile.unicode.vs16_always_wide if profile is not None else False
     total = 0
     cur_w = 0
     state = CLUSTER_NONE
@@ -647,13 +726,18 @@ def display_width(
             mode_2027=mode_2027,
             vs15_narrows=vs15_narrows,
             vs16_always_wide=vs16_wide,
+            ambiguous_width=ambig_w,
         )
         if extends:
             if w_override != -1:
                 cur_w = w_override
         else:
             total += cur_w
-            cur_w = ucd_lookup(cp) & 0b11
+            entry = ucd_lookup(cp)
+            w = entry & 0b11
+            cur_w = (
+                2 if (w == 1 and ambig_w == 2 and (entry & EA_AMBIGUOUS_BIT)) else w
+            )
     return total + cur_w
 
 
@@ -674,6 +758,7 @@ def sanitize_terminal_text(text: str) -> str:
 __all__ = [
     "BIDI_SPOOF_BIT",
     "CLUSTER_NONE",
+    "EA_AMBIGUOUS_BIT",
     "EXPANDED_UCD_SHA256",
     "SAFE_NARROW_BMP_RE",
     "UNICODE_VERSION",
