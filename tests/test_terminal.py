@@ -1096,7 +1096,20 @@ def test_committed_appearance_sync_hold_set_theme_2031_and_decsnm() -> None:
     assert rt_app.appearance.bg_rgb == (250, 250, 250)
     assert dict(rt_app.appearance.palette_overrides)[1] == (210, 10, 20)
 
-    # DECSTR resets ?5 DECSCNM while preserving host theme.
+    # DECSTR preserves ?5 DECSCNM and host theme; only guest palette resets.
+    term.feed(b"\x1b]4;3;#123456\x07")
+    tok_pre_decstr = term.sync_token()
     term.feed(b"\x1b[!p")
+    assert term.modes.is_set(Mode.DECSCNM) is True
+    assert term.appearance.scheme == libvt.ColorScheme.LIGHT
+    assert 3 not in dict(term.appearance.palette_overrides)
+    assert term.changes_since(tok_pre_decstr).appearance_changed is True
+
+    tok_noop_decstr = term.sync_token()
+    term.feed(b"\x1b[!p")
+    assert term.changes_since(tok_noop_decstr).appearance_changed is False
+
+    # RIS resets ?5 DECSCNM while preserving host theme.
+    term.feed(b"\x1bc")
     assert term.modes.is_set(Mode.DECSCNM) is False
     assert term.appearance.scheme == libvt.ColorScheme.LIGHT

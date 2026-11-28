@@ -2851,7 +2851,6 @@ class Terminal:
         if soft:
             for mode_off in (
                 Mode.IRM,
-                Mode.DECSCNM,
                 Mode.DECOM,
                 Mode.REVERSE_WRAP,
                 Mode.DECCKM,
@@ -2876,8 +2875,9 @@ class Terminal:
             scr._cur_blinking = True
             scr._pending_wrap = False
             scr._modify_other_keys = 0
-            self._guest_palette.clear()
-            self._bump_appearance()
+            if self._guest_palette:
+                self._guest_palette.clear()
+                self._bump_appearance()
             if self._profile.screen.separate_alt_save_cursor:
                 self._saved_decsc = _SavedCursor(g_sets=def_g)
             elif self._screens.active_is_alt:
