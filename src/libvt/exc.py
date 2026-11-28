@@ -146,7 +146,11 @@ class TerminalTimeoutError(LibVtError, TimeoutError):
         dict_state = dict(self.__dict__)
         if isinstance(dict_state.get("__notes__"), list):
             dict_state["__notes__"] = list(dict_state["__notes__"])
-        if len(self.args) == 2 and self.errno is not None and self.strerror is not None:
+        if (
+            self.errno is not None
+            and self.strerror is not None
+            and self.args == (self.errno, self.strerror)
+        ):
             os_args = OSError.__reduce__(self)[1]
         elif (
             len(self.args) <= 1
