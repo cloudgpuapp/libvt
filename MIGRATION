@@ -20,9 +20,9 @@ _Detailed migration steps for the next version will be posted here._
 `allow_clipboard_read: bool` with
 {attr}`~libvt.config.Policy.clipboard_read`
 ({class}`~libvt.config.ClipboardReadPolicy`). Under
-`ClipboardReadPolicy.EMIT_EVENT`, `OSC 52 ; <sel> ; ?` emits
-{class}`~libvt.events.ClipboardReadRequested` without fabricating empty reply
-bytes; supply host clipboard replies explicitly via
+{attr}`~libvt.config.ClipboardReadPolicy.EMIT_EVENT`, `OSC 52 ; <sel> ; ?`
+emits {class}`~libvt.events.ClipboardReadRequested` without fabricating empty
+reply bytes; supply host clipboard replies explicitly via
 {meth}`~libvt.terminal.Terminal.enqueue_reply`:
 
 ```python

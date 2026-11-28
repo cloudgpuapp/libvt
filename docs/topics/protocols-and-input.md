@@ -72,9 +72,12 @@ color-scheme queries) write response bytes to
 {class}`~libvt.config.Profile` and {class}`~libvt.config.Policy` settings (or
 stay silent when {attr}`~libvt.config.Policy.emit_replies` is `False` on passive
 observer streams). Notifications (`OSC 0`/`1`/`2` and `ESC k` title,
-`OSC 7` / `9;9` / `633;P` working directory, `OSC 52` clipboard writes and
-{class}`~libvt.events.ClipboardReadRequested` queries, `OSC 133` / `633`,
-`OSC 7501`, `?2026`, and `DCS tmux;` passthrough) emit typed
+`OSC 7` / `9;9` / `633;P` working directory, `OSC 52`
+{class}`~libvt.events.ClipboardWrite` events and
+{class}`~libvt.events.ClipboardReadRequested` queries under
+{attr}`~libvt.config.ClipboardReadPolicy.EMIT_EVENT` answered via
+{meth}`~libvt.terminal.Terminal.enqueue_reply`, `OSC 133` / `633`, `OSC 7501`,
+`?2026`, and `DCS tmux;` passthrough) emit typed
 {class}`~libvt.events.Event` records to `on_event` or
 {meth}`~libvt.terminal.Terminal.drain_events`, while `OSC 8` hyperlinks attach
 to {attr}`Cell.hyperlink <libvt.screen.Cell.hyperlink>`.

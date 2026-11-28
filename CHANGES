@@ -13,7 +13,8 @@ _Notes on the upcoming release will go here._
 {class}`~libvt.config.Policy` removes `allow_checksum_report` and replaces
 `allow_clipboard_read: bool` with
 {attr}`~libvt.config.Policy.clipboard_read`
-({class}`~libvt.config.ClipboardReadPolicy`, defaulting to `IGNORE`):
+({class}`~libvt.config.ClipboardReadPolicy`, defaulting to
+{attr}`~libvt.config.ClipboardReadPolicy.IGNORE`):
 
 ```python
 # Before
@@ -120,7 +121,7 @@ prof = Profile(
 query and notification response bytes on passive observer streams without
 mutating screen or event behavior. `OSC 52 ; <sel> ; ?` emits
 {class}`~libvt.events.ClipboardReadRequested` under
-`ClipboardReadPolicy.EMIT_EVENT` for explicit responses via
+{attr}`~libvt.config.ClipboardReadPolicy.EMIT_EVENT` for explicit responses via
 {meth}`~libvt.terminal.Terminal.enqueue_reply`, and
 {attr}`~libvt.parser.Parser.at_ground_state` /
 {attr}`~libvt.terminal.Terminal.at_ground_state` report safe stream-splicing
