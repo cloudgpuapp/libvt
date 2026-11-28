@@ -10,12 +10,17 @@ _Notes on the upcoming release will go here._
 
 #### Curated PEP 562 `libvt` root namespace (#43)
 
-Top-level {mod}`libvt` narrows `libvt.__all__` to the 15 quickstart symbols
-(`Appearance`, `Cell`, `Event`, `LibVtError`, `Limits`, `Policy`, `Profile`,
-`ProtocolError`, `Screen`, `Snapshot`, `Style`, `Terminal`, `__version__`,
-`render`, and `strip`) resolved lazily via PEP 562 so `import libvt` and
-`pytest11` plugin discovery do not load emulator modules or Unicode lookup
-tables. Import specialized classes and helpers from their owning submodules:
+Top-level {mod}`libvt` narrows `libvt.__all__` to a curated quickstart surface
+({class}`~libvt.style.Appearance`, {class}`~libvt.screen.Cell`,
+{class}`~libvt.events.Event`, {exc}`~libvt.exc.LibVtError`,
+{class}`~libvt.config.Limits`, {class}`~libvt.config.Policy`,
+{class}`~libvt.config.Profile`, {exc}`~libvt.exc.ProtocolError`,
+{class}`~libvt.screen.Screen`, {class}`~libvt.terminal.Snapshot`,
+{class}`~libvt.style.Style`, {class}`~libvt.terminal.Terminal`, `__version__`,
+{func}`~libvt.terminal.render`, and {func}`~libvt.terminal.strip`) resolved
+lazily via PEP 562 so `import libvt` and `pytest11` plugin discovery do not load
+emulator modules or Unicode lookup tables. Import specialized classes and
+helpers from their owning submodules:
 
 ```python
 # Before

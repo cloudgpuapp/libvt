@@ -12,7 +12,8 @@ Public modules and types shipped by `libvt`.
 :::{grid-item-card} `libvt`
 :link: libvt
 :link-type: doc
-`Terminal` and helpers for rendering, stripping, and explaining terminal output.
+Lazy PEP 562 quickstart exports: `Terminal`, `Snapshot`, `render`, `strip`, and
+core types.
 :::
 
 :::{grid-item-card} `libvt.terminal`

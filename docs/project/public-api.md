@@ -5,9 +5,14 @@
 Every module documented under [API Reference](../api/index.md) is public API.
 
 Top-level {mod}`libvt` resolves a focused quickstart surface lazily via
-[PEP 562](https://peps.python.org/pep-0562/) (`Appearance`, `Cell`, `Event`,
-`LibVtError`, `Limits`, `Policy`, `Profile`, `ProtocolError`, `Screen`,
-`Snapshot`, `Style`, `Terminal`, `__version__`, `render`, and `strip`) so
+[PEP 562](https://peps.python.org/pep-0562/)
+({class}`~libvt.style.Appearance`, {class}`~libvt.screen.Cell`,
+{class}`~libvt.events.Event`, {exc}`~libvt.exc.LibVtError`,
+{class}`~libvt.config.Limits`, {class}`~libvt.config.Policy`,
+{class}`~libvt.config.Profile`, {exc}`~libvt.exc.ProtocolError`,
+{class}`~libvt.screen.Screen`, {class}`~libvt.terminal.Snapshot`,
+{class}`~libvt.style.Style`, {class}`~libvt.terminal.Terminal`, `__version__`,
+{func}`~libvt.terminal.render`, and {func}`~libvt.terminal.strip`) so
 `import libvt` and `pytest11` plugin discovery do not load emulator modules or
 Unicode tables until accessed.
 
@@ -18,11 +23,13 @@ Import specialized types and helpers from their owning submodules:
 - {mod}`libvt.events`, {mod}`libvt.modes`, and {mod}`libvt.style` — structured
   events, ANSI/DEC modes, colors, and hyperlinks
 - {mod}`libvt.parser`, {mod}`libvt.screen`, and {mod}`libvt.terminal` —
-  streaming VT500 parser, screen grid views, incremental `SyncToken` /
-  `ScreenDelta` replicas, and `Formatter`
+  streaming VT500 parser, screen grid views, incremental
+  {class}`~libvt.terminal.SyncToken` / {class}`~libvt.terminal.ScreenDelta`
+  replicas, and {class}`~libvt.terminal.Formatter`
 - {mod}`libvt.input`, {mod}`libvt.aio`, {mod}`libvt.codec`, and
-  {mod}`libvt.testing` — mode-aware input encoders, `AsyncSession` transports,
-  sequence disassembly, and screen assertions
+  {mod}`libvt.testing` — mode-aware input encoders,
+  {class}`~libvt.aio.AsyncSession` transports, sequence disassembly, and screen
+  assertions
 - {mod}`libvt.contrib.tmux` — decoupled `tmux` inner-pane profiles,
   `capture-pane` decoders, and `-CC` control-mode unescaping
 

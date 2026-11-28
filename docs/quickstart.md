@@ -22,10 +22,12 @@ package is pre-1.0.
 
 ## Reading screen state
 
-{class}`libvt.Terminal` uses keyword-only `(rows, cols)` dimensions and
-zero-based `(row, col)` indexing across cells, rows, and 2D slices. Each call
-to {meth}`~libvt.Terminal.feed` updates the screen and buffers any terminal
-query replies for {meth}`~libvt.Terminal.drain_replies`:
+{class}`libvt.Terminal <libvt.terminal.Terminal>` uses keyword-only
+`(rows, cols)` dimensions and zero-based `(row, col)` indexing across cells,
+rows, and 2D slices. Each call to
+{meth}`~libvt.terminal.Terminal.feed` updates the screen and buffers any
+terminal query replies for
+{meth}`~libvt.terminal.Terminal.drain_replies`:
 
 ```python
 >>> import libvt
@@ -41,10 +43,10 @@ b'\x1b[2;5R'
 
 ## Rendering, stripping, and explaining
 
-{func}`libvt.render` returns screen text after processing terminal output.
-{func}`libvt.strip` removes control sequences without applying cursor
-movements. {func}`libvt.codec.explain` identifies the sequences in a byte
-stream:
+{func}`libvt.render <libvt.terminal.render>` returns screen text after
+processing terminal output. {func}`libvt.strip <libvt.terminal.strip>` removes
+control sequences without applying cursor movements.
+{func}`libvt.codec.explain` identifies the sequences in a byte stream:
 
 ```python
 >>> import libvt
@@ -59,11 +61,11 @@ stream:
 
 ## Encoding input
 
-{meth}`libvt.Terminal.encode` encodes keyboard, mouse, focus, and paste events
-({class}`libvt.input.KeyEvent`, {class}`libvt.input.MouseEvent`,
-{class}`libvt.input.FocusEvent`, and {class}`libvt.input.PasteEvent`) according
-to active terminal modes (see {doc}`topics/protocols-and-input` for paste
-validation options):
+{meth}`libvt.Terminal.encode <libvt.terminal.Terminal.encode>` encodes keyboard,
+mouse, focus, and paste events ({class}`libvt.input.KeyEvent`,
+{class}`libvt.input.MouseEvent`, {class}`libvt.input.FocusEvent`, and
+{class}`libvt.input.PasteEvent`) according to active terminal modes (see
+{doc}`topics/protocols-and-input` for paste validation options):
 
 ```python
 >>> from libvt.input import KeyEvent, PasteEvent

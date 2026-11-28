@@ -24,8 +24,9 @@ indexing everywhere:
 ## Single byte-stream entry point
 
 Instead of pairing a separate `pyte` stream with a screen object, feed `bytes`,
-`bytearray`, or {class}`memoryview` directly to {meth}`libvt.Terminal.feed`
-(or UTF-8 strings via {meth}`libvt.Terminal.feed_str`):
+`bytearray`, or {class}`memoryview` directly to
+{meth}`libvt.Terminal.feed <libvt.terminal.Terminal.feed>` (or UTF-8 strings via
+{meth}`libvt.Terminal.feed_str <libvt.terminal.Terminal.feed_str>`):
 
 ```python
 >>> term = libvt.Terminal(rows=4, cols=20, scrollback=500)
@@ -38,6 +39,7 @@ Instead of pairing a separate `pyte` stream with a screen object, feed `bytes`,
 
 Terminal queries (`CSI 6 n`, `CSI c`, `DECRQM`, `DECRQSS`, `XTVERSION`,
 `XTGETTCAP`, `OSC 10/11 ; ?`) accumulate in
-{meth}`libvt.Terminal.drain_replies` rather than being dropped, and structured
-notifications (`OSC 0/2`, `OSC 7`, `OSC 52`, `OSC 133`, `OSC 7501`, `?2026`)
-flow through `on_event` or {meth}`libvt.Terminal.drain_events`.
+{meth}`libvt.Terminal.drain_replies <libvt.terminal.Terminal.drain_replies>`
+rather than being dropped, and structured notifications (`OSC 0/2`, `OSC 7`,
+`OSC 52`, `OSC 133`, `OSC 7501`, `?2026`) flow through `on_event` or
+{meth}`libvt.Terminal.drain_events <libvt.terminal.Terminal.drain_events>`.

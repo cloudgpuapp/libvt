@@ -16,11 +16,16 @@ _Detailed migration steps for the next version will be posted here._
 
 ### Curated PEP 562 `libvt` root exports (#43)
 
-Top-level {mod}`libvt` now exports only `Appearance`, `Cell`, `Event`,
-`LibVtError`, `Limits`, `Policy`, `Profile`, `ProtocolError`, `Screen`,
-`Snapshot`, `Style`, `Terminal`, `__version__`, `render`, and `strip` via lazy
-PEP 562 attribute lookup. Import modes, styles, events, parsers, input
-encoders, and sequence explainers from their owning submodules:
+Top-level {mod}`libvt` now exports only {class}`~libvt.style.Appearance`,
+{class}`~libvt.screen.Cell`, {class}`~libvt.events.Event`,
+{exc}`~libvt.exc.LibVtError`, {class}`~libvt.config.Limits`,
+{class}`~libvt.config.Policy`, {class}`~libvt.config.Profile`,
+{exc}`~libvt.exc.ProtocolError`, {class}`~libvt.screen.Screen`,
+{class}`~libvt.terminal.Snapshot`, {class}`~libvt.style.Style`,
+{class}`~libvt.terminal.Terminal`, `__version__`,
+{func}`~libvt.terminal.render`, and {func}`~libvt.terminal.strip` via lazy PEP
+562 attribute lookup. Import modes, styles, events, parsers, input encoders, and
+sequence explainers from their owning submodules:
 
 ```python
 # Before
