@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import importlib
 import importlib.metadata
@@ -48,10 +49,31 @@ def test_package_metadata_and_pep562_root_exports() -> None:
     assert set(libvt.__all__) == _EXPECTED_ROOT_ALL
     assert set(dir(libvt)) >= _EXPECTED_ROOT_ALL
     for name in _EXPECTED_ROOT_ALL:
-        assert getattr(libvt, name) is not None
+        val = getattr(libvt, name)
+        assert val is not None
+        if name != "__version__":
+            exp_mod, _ = libvt._LAZY_EXPORTS[name]
+            assert val.__module__ == exp_mod
+            assert val.__module__ != "libvt"
     missing_attr = "AnsiColor"
     with pytest.raises(AttributeError, match="has no attribute 'AnsiColor'"):
         getattr(libvt, missing_attr)
+
+    # AST-verify if t.TYPE_CHECKING imports in libvt/__init__.py match _LAZY_EXPORTS.
+    init_src = pathlib.Path(libvt.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(init_src)
+    tc_exports: dict[str, tuple[str, str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.If):
+            for stmt in node.body:
+                if isinstance(stmt, ast.ImportFrom) and stmt.module is not None:
+                    for alias in stmt.names:
+                        tc_exports[alias.asname or alias.name] = (
+                            stmt.module,
+                            alias.name,
+                        )
+    assert tc_exports == libvt._LAZY_EXPORTS
+    assert set(tc_exports) | {"__version__"} == set(libvt.__all__)
 
 
 def test_import_libvt_and_pytest_plugin_leave_subsystems_unloaded() -> None:
