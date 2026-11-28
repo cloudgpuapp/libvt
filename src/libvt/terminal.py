@@ -65,6 +65,7 @@ from libvt.events import (
     InBandResize,
     KittyCommand,
     KittyGraphic,
+    KnownEvent,
     Passthrough,
     ProgramStatusChanged,
     PromptKind,
@@ -1268,7 +1269,104 @@ def _utf8_len(text: str) -> int:
     return len(text) if text.isascii() else len(text.encode("utf-8", "surrogatepass"))
 
 
-def _event_byte_cost(event: Event) -> int:
+_KNOWN_EVENT_TYPES: frozenset[type[Event]] = frozenset(
+    {
+        Bell,
+        ClipboardWrite,
+        ColorSchemeQueried,
+        InBandResize,
+        KittyGraphic,
+        Passthrough,
+        ProgramStatusChanged,
+        PromptMark,
+        RenderHoldChanged,
+        ScreenErased,
+        ShellCommandReported,
+        ShellPropertyChanged,
+        SixelGraphic,
+        TitleChanged,
+        UnhandledSequence,
+        WorkingDirectoryChanged,
+    }
+)
+
+
+def _value_byte_cost(val: object, *, depth: int = 0) -> int:
+    """Estimate UTF-8 and buffer byte cost of an arbitrary event attribute value.
+
+    Parameters
+    ----------
+    val : object
+        Attribute value or nested container element from a custom
+        :class:`~libvt.events.Event` subclass.
+    depth : int
+        Current recursion depth (bounded at ``4``).
+
+    Returns
+    -------
+    int
+        Estimated byte footprint contributed by *val*.
+
+    References
+    ----------
+    - `PEP 557 — Data Classes
+      <https://peps.python.org/pep-0557/>`__
+
+    Examples
+    --------
+    >>> from libvt.terminal import _value_byte_cost
+    >>> _value_byte_cost((b"abc", "日本")) > 9
+    True
+    """
+    if isinstance(val, str):
+        return _utf8_len(val)
+    if isinstance(val, (bytes, bytearray, memoryview)):
+        return len(val)
+    if depth >= 4 or val is None or isinstance(val, (int, float, bool, enum.Enum)):
+        return 0
+    if isinstance(val, collections.abc.Mapping):
+        return 32 + sum(
+            16
+            + _value_byte_cost(k, depth=depth + 1)
+            + _value_byte_cost(v, depth=depth + 1)
+            for k, v in val.items()
+        )
+    if isinstance(val, (tuple, list, set, frozenset)):
+        return 16 + sum(8 + _value_byte_cost(item, depth=depth + 1) for item in val)
+    if dataclasses.is_dataclass(val) and not isinstance(val, type):
+        return 32 + sum(
+            _value_byte_cost(getattr(val, fld.name), depth=depth + 1)
+            for fld in dataclasses.fields(val)
+        )
+    return 0
+
+
+def _known_event_byte_cost(event: KnownEvent) -> int:
+    """Compute byte cost for a built-in :type:`~libvt.events.KnownEvent`.
+
+    Parameters
+    ----------
+    event : KnownEvent
+        Concrete built-in core event instance.
+
+    Returns
+    -------
+    int
+        Estimated byte footprint charged against
+        :attr:`~libvt.config.Limits.max_event_bytes`.
+
+    References
+    ----------
+    - `PEP 695 — Type Parameter Syntax (type aliases)
+      <https://peps.python.org/pep-0695/>`__
+
+    Examples
+    --------
+    >>> from libvt.events import Bell, TitleChanged
+    >>> from libvt.terminal import _known_event_byte_cost
+    >>> _known_event_byte_cost(Bell()), _known_event_byte_cost(TitleChanged(title="hi"))
+    (64, 66)
+    """
     if isinstance(event, Passthrough):
         return 64 + len(event.data)
     if isinstance(event, SixelGraphic):
@@ -1317,15 +1415,38 @@ def _event_byte_cost(event: Event) -> int:
         ),
     ):
         return 64
-    cost = 64
-    if dataclasses.is_dataclass(event):
-        for fld in dataclasses.fields(event):
-            val = getattr(event, fld.name)
-            if isinstance(val, str):
-                cost += _utf8_len(val)
-            elif isinstance(val, (bytes, bytearray, memoryview)):
-                cost += len(val)
-    return cost
+    t.assert_never(event)
+
+
+def _event_byte_cost(event: Event) -> int:
+    """Estimate retention byte cost for any :class:`~libvt.events.Event`.
+
+    Parameters
+    ----------
+    event : Event
+        Built-in or third-party :class:`~libvt.events.Event` instance.
+
+    Returns
+    -------
+    int
+        Estimated byte footprint charged against
+        :attr:`~libvt.config.Limits.max_event_bytes`.
+
+    References
+    ----------
+    - `PEP 557 — Data Classes
+      <https://peps.python.org/pep-0557/>`__
+
+    Examples
+    --------
+    >>> from libvt.events import Bell
+    >>> from libvt.terminal import _event_byte_cost
+    >>> _event_byte_cost(Bell())
+    64
+    """
+    if type(event) in _KNOWN_EVENT_TYPES:
+        return _known_event_byte_cost(t.cast("KnownEvent", event))
+    return 32 + _value_byte_cost(event)
 
 
 def _parse_ascii_uint_bytes(raw: bytes, *, max_val: int) -> int | None:

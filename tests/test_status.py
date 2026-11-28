@@ -255,6 +255,7 @@ def test_osc_133_osc_7_osc_52_queries_and_tmux_passthrough() -> None:
 class _CustomMuxEvent(Event):
     pane_id: str
     payload: bytes
+    chunks: tuple[bytes, ...] = ()
 
 
 def test_open_event_base_titles_cwd_sources_and_osc_633() -> None:
@@ -278,6 +279,10 @@ def test_open_event_base_titles_cwd_sources_and_osc_633() -> None:
     drained_custom = bounded.drain_events()
     assert drained_custom == (custom, Bell())
     assert all(isinstance(ev, Event) for ev in drained_custom)
+    # Oversized nested container on custom Event is dropped under max_event_bytes.
+    oversized = _CustomMuxEvent(pane_id="%2", payload=b"", chunks=(b"x" * 512,))
+    bounded._emit_event(oversized)
+    assert bounded.drain_events() == ()
 
     # TitleChanged targets: OSC 0 (BOTH), OSC 1 (ICON), OSC 2 (WINDOW), CSI 22/23 t.
     term = libvt.Terminal(
