@@ -124,8 +124,10 @@ from libvt.screen import (
 )
 from libvt.status import BlockKind, ProgramStatus, ProgramStatusStore, StatusState
 from libvt.style import (
+    DEFAULT_APPEARANCE,
     DEFAULT_STYLE,
     AnsiColor,
+    Appearance,
     Color,
     Hyperlink,
     IndexedColor,
@@ -153,6 +155,7 @@ logging.getLogger(__name__).addHandler(logging.NullHandler())
 
 __all__ = [
     "BLANK_CELL",
+    "DEFAULT_APPEARANCE",
     "DEFAULT_LIMITS",
     "DEFAULT_OSC7_HOSTS",
     "DEFAULT_POLICY",
@@ -165,6 +168,7 @@ __all__ = [
     "XTERM_PROFILE",
     "AmbiguousWidth",
     "AnsiColor",
+    "Appearance",
     "Bell",
     "BlockKind",
     "Cell",

@@ -5,6 +5,8 @@ from __future__ import annotations
 import enum
 from dataclasses import dataclass
 
+from libvt.config import ColorScheme
+
 
 class AnsiColor(enum.IntEnum):
     """Standard and bright ECMA-48 / aixterm 16-color palette indices."""
@@ -195,9 +197,106 @@ def _resolve_color_rgb(
     return (gray, gray, gray)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Appearance:
+    """Immutable terminal theme, dynamic colors, and palette overrides.
+
+    Attributes
+    ----------
+    scheme : ColorScheme
+        Active color-scheme preference (``DARK`` or ``LIGHT``).
+    fg_rgb : tuple[int, int, int]
+        Effective default foreground 8-bit ``(r, g, b)`` color.
+    bg_rgb : tuple[int, int, int]
+        Effective default background 8-bit ``(r, g, b)`` color.
+    cursor_rgb : tuple[int, int, int]
+        Effective cursor 8-bit ``(r, g, b)`` color.
+    palette_overrides : tuple[tuple[int, tuple[int, int, int]], ...]
+        Sorted ``(index, (r, g, b))`` overrides diverging from the base
+        256-color xterm palette.
+    reverse_video : bool
+        ``True`` when DEC mode ``?5`` (:attr:`~libvt.modes.Mode.DECSCNM`)
+        inverts screen foreground and background colors.
+
+    References
+    ----------
+    - `xterm Control Sequences — Dynamic Colors (OSC 4 / 10-12)
+      <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+    - `ghostty-org/ghostty src/terminal/osc/parsers/color.zig (v1.4.0)
+      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/osc/parsers/color.zig#L18-L44>`__
+    - `ghostty-org/ghostty src/terminal/modes.zig — DECSCNM ?5 (v1.4.0)
+      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L368>`__
+
+    Examples
+    --------
+    >>> from libvt.config import ColorScheme
+    >>> from libvt.style import Appearance
+    >>> app = Appearance(scheme=ColorScheme.LIGHT, bg_rgb=(255, 255, 255))
+    >>> (app.scheme, app.bg_rgb)
+    (<ColorScheme.LIGHT: 2>, (255, 255, 255))
+    """
+
+    scheme: ColorScheme = ColorScheme.DARK
+    fg_rgb: tuple[int, int, int] = (0xE5, 0xE5, 0xE5)
+    bg_rgb: tuple[int, int, int] = (0x1E, 0x1E, 0x1E)
+    cursor_rgb: tuple[int, int, int] = (0xE5, 0xE5, 0xE5)
+    palette_overrides: tuple[tuple[int, tuple[int, int, int]], ...] = ()
+    reverse_video: bool = False
+
+    def resolve_rgb(
+        self,
+        color: Color,
+        *,
+        default_rgb: tuple[int, int, int],
+    ) -> tuple[int, int, int]:
+        """Resolve *color* to 8-bit ``(r, g, b)`` using :attr:`palette_overrides`.
+
+        Parameters
+        ----------
+        color : Color
+            Cell foreground, background, or underline color token (``None`` for
+            terminal default).
+        default_rgb : tuple[int, int, int]
+            Fallback ``(r, g, b)`` returned when *color* is ``None``.
+
+        Returns
+        -------
+        tuple[int, int, int]
+            Resolved 8-bit ``(r, g, b)`` color tuple.
+
+        References
+        ----------
+        - `xterm Control Sequences — OSC 4 Palette Overrides
+          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+
+        Examples
+        --------
+        >>> from libvt.style import AnsiColor, Appearance
+        >>> app = Appearance(palette_overrides=((1, (220, 40, 40)),))
+        >>> app.resolve_rgb(AnsiColor.RED, default_rgb=(255, 255, 255))
+        (220, 40, 40)
+        >>> app.resolve_rgb(None, default_rgb=(10, 20, 30))
+        (10, 20, 30)
+        """
+        if color is None:
+            return default_rgb
+        if isinstance(color, RgbColor):
+            return (color.r, color.g, color.b)
+        idx = int(color) if isinstance(color, AnsiColor) else color.index
+        for ov_idx, ov_rgb in self.palette_overrides:
+            if ov_idx == idx:
+                return ov_rgb
+        return _resolve_color_rgb(color, default_rgb)
+
+
+DEFAULT_APPEARANCE: Appearance = Appearance()
+
+
 __all__ = [
+    "DEFAULT_APPEARANCE",
     "DEFAULT_STYLE",
     "AnsiColor",
+    "Appearance",
     "Color",
     "Hyperlink",
     "IndexedColor",

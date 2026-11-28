@@ -998,3 +998,126 @@ def test_profile_capability_groups_hashable_queries_and_ris_alt_screen() -> None
     lx.feed(b"\x1b[?7l\x1b[!p\x1b[>c\x1b[>q")
     assert lx.modes.is_set(Mode.DECAWM) is False
     assert lx.drain_replies() == b""
+
+
+def test_committed_appearance_sync_hold_set_theme_2031_and_decsnm() -> None:
+    """``Snapshot.appearance`` holds across ``?2026`` and wires ``set_theme``/``?5``."""
+    # Verify each appearance mutation freezes _held_snapshot even when it is the
+    # sole mutation inside a ?2026h hold!
+    iso_bg = libvt.Terminal(rows=2, cols=8)
+    iso_bg.feed(b"hi\x1b[?2026h\x1b]11;#abcdef\x07")
+    assert iso_bg.committed.appearance.bg_rgb == (0x1E, 0x1E, 0x1E)
+    assert iso_bg.snapshot().appearance.bg_rgb == (0xAB, 0xCD, 0xEF)
+
+    iso_theme = libvt.Terminal(rows=2, cols=8)
+    iso_theme.feed(b"hi\x1b[?2026h")
+    iso_theme.set_theme(scheme=libvt.ColorScheme.LIGHT)
+    assert iso_theme.committed.appearance.scheme == libvt.ColorScheme.DARK
+    assert iso_theme.snapshot().appearance.scheme == libvt.ColorScheme.LIGHT
+
+    term = libvt.Terminal(rows=2, cols=10)
+    tok0 = term.sync_token()
+
+    # ?2026 hold freezes Snapshot.appearance across OSC 4, OSC 10-12, and ?5h!
+    term.feed(b"hi\x1b[?2026h\x1b]4;1;#112233\x07\x1b]11;#abcdef\x07\x1b[?5h")
+    held = term.committed.appearance
+    live = term.snapshot().appearance
+    assert held.bg_rgb == (0x1E, 0x1E, 0x1E)
+    assert held.palette_overrides == ()
+    assert held.reverse_video is False
+    assert live.bg_rgb == (0xAB, 0xCD, 0xEF)
+    assert live.palette_overrides == ((1, (0x11, 0x22, 0x33)),)
+    assert live.reverse_video is True
+    assert term.changes_since(term.sync_token()).has_changes is False
+
+    term.feed(b"\x1b[?2026l")
+    delta = term.changes_since(tok0)
+    assert delta.appearance_changed is True
+    assert delta.has_changes is True
+    assert term.committed.appearance == live
+    assert term.committed.to_dict()["appearance"]["reverse_video"] is True
+
+    # Host set_theme() vs guest overrides + ?2031 CSI ? 997 ; Ps n notifications.
+    term.feed(b"\x1b[?2031h")
+    term.set_theme(
+        scheme=libvt.ColorScheme.LIGHT,
+        bg_rgb=(250, 250, 250),
+        palette={1: (200, 10, 20), 2: (10, 180, 30)},
+    )
+    assert term.drain_replies() == b"\x1b[?997;2n"
+    # Palette-only set_theme() still emits ?997;2n when ?2031 is active; no-op does not.
+    term.set_theme(palette={1: (210, 10, 20), 2: (10, 180, 30)})
+    assert term.drain_replies() == b"\x1b[?997;2n"
+    term.set_theme(palette={1: (210, 10, 20), 2: (10, 180, 30)})
+    assert term.drain_replies() == b""
+    # Base xterm256 entries (e.g. index 0 == (0, 0, 0)) canonicalize away as no-ops,
+    # and bool scheme is rejected with TypeError.
+    tok_canon = term.sync_token()
+    term.set_theme(palette={0: (0, 0, 0), 1: (210, 10, 20), 2: (10, 180, 30)})
+    assert term.drain_replies() == b""
+    assert term.changes_since(tok_canon).appearance_changed is False
+    with pytest.raises(TypeError, match="ColorScheme"):
+        term.set_theme(scheme=t.cast("t.Any", True))
+
+    # Guest OSC 11 + OSC 4;1 still take precedence until OSC 111 / OSC 104 / RIS!
+    assert term.appearance.bg_rgb == (0xAB, 0xCD, 0xEF)
+    term.feed(b"\x1b]111\x07\x1b]104;1\x07\x1b]11;?\x07\x1b]4;1;?\x07\x1b[?996n")
+    assert term.appearance.bg_rgb == (250, 250, 250)
+    assert dict(term.appearance.palette_overrides)[1] == (210, 10, 20)
+    replies = term.drain_replies()
+    assert b"\x1b]11;rgb:fafa/fafa/fafa\x07" in replies
+    assert b"\x1b]4;1;rgb:d2d2/0a0a/1414\x07" in replies
+    assert b"\x1b[?997;2n" in replies
+
+    # Formatter HTML and VT round-trip palette overrides, default RGB, and ?5 DECSCNM.
+    term.feed(b"\x1b[31mR\x1b[0m\x1b[7mV\x1b[0m")
+    snap_app = term.snapshot()
+    html_app = snap_app.format(OutputFormat.HTML)
+    assert (
+        '<pre class="libvt-screen" '
+        'style="color:rgb(250,250,250);background-color:rgb(229,229,229)">' in html_app
+    )
+    assert "\nhi<span " in html_app
+    assert '<span style="color:rgb(210,10,20)">R</span>' in html_app
+    assert (
+        '<span style="color:rgb(229,229,229);'
+        'background-color:rgb(250,250,250)">V</span>' in html_app
+    )
+
+    prof_html_t = libvt.Terminal(
+        rows=1,
+        cols=4,
+        profile=Profile(
+            queries=libvt.QueryBehavior(fg_rgb=(12, 34, 56), bg_rgb=(200, 210, 220)),
+        ),
+    )
+    prof_html_t.feed(b"ok")
+    assert (
+        'style="color:rgb(12,34,56);background-color:rgb(200,210,220)"'
+        in prof_html_t.snapshot().format(OutputFormat.HTML)
+    )
+
+    vt_app = snap_app.format(OutputFormat.VT)
+    rt_app = libvt.Terminal(rows=2, cols=10)
+    rt_app.feed_str(vt_app)
+    assert rt_app.modes.is_set(Mode.DECSCNM) is True
+    assert rt_app.appearance.bg_rgb == (250, 250, 250)
+    assert dict(rt_app.appearance.palette_overrides)[1] == (210, 10, 20)
+
+    # DECSTR preserves ?5 DECSCNM and host theme; only guest palette resets.
+    term.feed(b"\x1b]4;3;#123456\x07")
+    tok_pre_decstr = term.sync_token()
+    term.feed(b"\x1b[!p")
+    assert term.modes.is_set(Mode.DECSCNM) is True
+    assert term.appearance.scheme == libvt.ColorScheme.LIGHT
+    assert 3 not in dict(term.appearance.palette_overrides)
+    assert term.changes_since(tok_pre_decstr).appearance_changed is True
+
+    tok_noop_decstr = term.sync_token()
+    term.feed(b"\x1b[!p")
+    assert term.changes_since(tok_noop_decstr).appearance_changed is False
+
+    # RIS resets ?5 DECSCNM while preserving host theme.
+    term.feed(b"\x1bc")
+    assert term.modes.is_set(Mode.DECSCNM) is False
+    assert term.appearance.scheme == libvt.ColorScheme.LIGHT
