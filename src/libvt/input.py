@@ -337,7 +337,7 @@ class MouseTracker:
     True
     """
 
-    __slots__ = ("_last_motion_cell",)
+    __slots__ = ("_last_motion_state",)
 
     def __init__(self) -> None:
         """Initialize an empty drag-motion tracker with no prior cell recorded.
@@ -348,7 +348,9 @@ class MouseTracker:
         >>> MouseTracker() is not None
         True
         """
-        self._last_motion_cell: tuple[int, int] | None = None
+        self._last_motion_state: tuple[tuple[int, int], MouseButton, KeyMod] | None = (
+            None
+        )
 
     def reset(self) -> None:
         """Clear remembered drag-motion cell coordinates.
@@ -371,7 +373,7 @@ class MouseTracker:
         ... ) is not None
         True
         """
-        self._last_motion_cell = None
+        self._last_motion_state = None
 
     def filter_event(
         self,
@@ -384,8 +386,8 @@ class MouseTracker:
         Under ``?1002`` (:attr:`~libvt.modes.Mode.MOUSE_BUTTON_EVENT`) without
         ``?1003`` (:attr:`~libvt.modes.Mode.MOUSE_ANY_EVENT`) or ``?1016``
         pixel motion, repeated ``MOVE`` events inside the last reported
-        ``(row, col)`` cell are suppressed; ``PRESS`` and ``RELEASE`` always
-        pass through.
+        ``((row, col), button, modifiers)`` tuple are suppressed; ``PRESS`` and
+        ``RELEASE`` always pass through.
 
         Parameters
         ----------
@@ -430,8 +432,19 @@ class MouseTracker:
         ... ).col
         1
         """
+        if not any(
+            modes.is_set(m)
+            for m in (
+                Mode.MOUSE_X10,
+                Mode.MOUSE_VT200,
+                Mode.MOUSE_BUTTON_EVENT,
+                Mode.MOUSE_ANY_EVENT,
+            )
+        ):
+            self._last_motion_state = None
+            return event
         if event.action == MouseAction.RELEASE:
-            self._last_motion_cell = None
+            self._last_motion_state = None
             return event
         cell = (max(0, event.row), max(0, event.col))
         if event.action == MouseAction.PRESS:
@@ -440,7 +453,7 @@ class MouseTracker:
                 MouseButton.WHEEL_UP,
                 MouseButton.WHEEL_DOWN,
             ):
-                self._last_motion_cell = cell
+                self._last_motion_state = (cell, event.button, event.modifiers)
             return event
         if (
             modes.is_set(Mode.MOUSE_BUTTON_EVENT)
@@ -448,11 +461,12 @@ class MouseTracker:
             and not modes.is_set(Mode.MOUSE_SGR_PIXELS)
             and event.button != MouseButton.NONE
         ):
-            if self._last_motion_cell == cell:
+            state = (cell, event.button, event.modifiers)
+            if self._last_motion_state == state:
                 return None
-            self._last_motion_cell = cell
+            self._last_motion_state = state
         else:
-            self._last_motion_cell = None
+            self._last_motion_state = None
         return event
 
 

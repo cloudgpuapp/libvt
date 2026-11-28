@@ -336,9 +336,23 @@ def test_xtsave_xtrestore_decarm_8_decnkm_66_decbkm_67_and_mouse_tracker() -> No
 
     assert tracker.filter_event(press, modes=term.modes) == press
     assert tracker.filter_event(drag_same, modes=term.modes) is None
+    # Modifier or button changes within the same cell under ?1002 pass through:
+    drag_shift = MouseEvent(
+        button=MouseButton.LEFT,
+        action=MouseAction.MOVE,
+        row=1,
+        col=2,
+        modifiers=KeyMod.SHIFT,
+    )
+    assert tracker.filter_event(drag_shift, modes=term.modes) == drag_shift
+    assert tracker.filter_event(drag_shift, modes=term.modes) is None
     assert tracker.filter_event(drag_next, modes=term.modes) == drag_next
     assert tracker.filter_event(drag_next, modes=term.modes) is None
     assert tracker.filter_event(release, modes=term.modes) == release
+    # PRESS while mouse tracking is disabled does not poison subsequent ?1002 drags:
+    off_modes = libvt.ModeState()
+    assert tracker.filter_event(press, modes=off_modes) == press
+    assert tracker.filter_event(drag_same, modes=term.modes) == drag_same
     # Under ?1003 any-event tracking, same-cell motion is not suppressed:
     term.feed(b"\x1b[?1003h")
     assert tracker.filter_event(drag_next, modes=term.modes) == drag_next
