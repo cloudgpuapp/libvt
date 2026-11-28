@@ -271,10 +271,26 @@ def test_xtsave_xtrestore_decarm_8_decnkm_66_decbkm_67_and_mouse_tracker() -> No
     assert term.modes.is_set(libvt.Mode.BACKARROW_IS_BS) is True
     assert term.modes.is_set(libvt.Mode.BRACKETED_PASTE) is False
 
-    # Empty-param CSI ? s / CSI ? r saves and restores all supported private modes.
-    term.feed(b"\x1b[?s\x1b[?8l\x1b[?2004h\x1b[?r")
+    # Empty-param CSI ? s / CSI ? r preserves cursor (no spurious DECOM home),
+    # keeps active ?47/?1049 alt screen intact, ignores transient ?2026, and
+    # survives DECSTR (CSI ! p) while clearing on RIS (ESC c).
+    term.feed(b"\x1b[2;5H\x1b[?s\x1b[?8l\x1b[?2004h\x1b[!p\x1b[?r")
+    assert (term.cursor.row, term.cursor.col) == (1, 4)
     assert term.modes.is_set(libvt.Mode.AUTO_REPEAT) is True
     assert term.modes.is_set(libvt.Mode.BRACKETED_PASTE) is False
+
+    alt_t = libvt.Terminal(rows=3, cols=12, policy=Policy(strict=True))
+    alt_t.feed(b"\x1b[?1049h\x1b[2;3HTUI\x1b[?2026h\x1b[?s\x1b[?2026l\x1b[?r")
+    assert alt_t.screens.active_is_alt is True
+    assert alt_t.synchronized is False
+    assert alt_t[1].text == "  TUI"
+    assert (alt_t.cursor.row, alt_t.cursor.col) == (1, 5)
+    # Cross-code alt save (?47s while in ?1049h) records active_is_alt=True:
+    alt_t.feed(b"\x1b[?47s\x1b[?1049l\x1b[?47r")
+    assert alt_t.screens.active_is_alt is True
+    # RIS clears saved private modes:
+    alt_t.feed(b"\x1bc\x1b[?47r")
+    assert alt_t.screens.active_is_alt is False
 
     # MouseTracker deduplicates same-cell ?1002 drags while Terminal.encode stays pure.
     term.feed(b"\x1b[?1002;1006h")

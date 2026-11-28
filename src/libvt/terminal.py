@@ -2894,7 +2894,6 @@ class Terminal:
             if self._guest_palette:
                 self._guest_palette.clear()
                 self._bump_appearance()
-            self._saved_private_modes.clear()
             if self._profile.screen.separate_alt_save_cursor:
                 self._saved_decsc = _SavedCursor(g_sets=def_g)
             elif self._screens.active_is_alt:
@@ -4135,11 +4134,19 @@ class Terminal:
         if not self._profile.screen.xtsave_enabled:
             return
         if not params.values:
+            entered_alt = next(
+                iter(self._modes.enabled_modes() & ALT_SCREEN_MODES),
+                Mode.ALT_SCREEN,
+            )
+            for alt_m in ALT_SCREEN_MODES:
+                if alt_m != entered_alt:
+                    self._saved_private_modes.pop(alt_m, None)
             targets = [
                 m
                 for m in Mode
                 if (int(m) & DEC_PRIVATE_MASK)
-                and m != Mode.DECSC_1048
+                and m not in (Mode.DECSC_1048, Mode.SYNCHRONIZED_OUTPUT)
+                and (m not in ALT_SCREEN_MODES or m == entered_alt)
                 and self._is_private_mode_supported(m)
             ]
         else:
@@ -4157,19 +4164,21 @@ class Terminal:
                     targets.append(m)
         for m in targets:
             if m in ALT_SCREEN_MODES:
-                self._saved_private_modes[m] = (
-                    self._modes.is_set(m) and self._screens.active_is_alt
-                )
+                for alt_m in ALT_SCREEN_MODES:
+                    if alt_m != m:
+                        self._saved_private_modes.pop(alt_m, None)
+                self._saved_private_modes[m] = self._screens.active_is_alt
             else:
                 self._saved_private_modes[m] = self._modes.is_set(m)
 
     def _xtrestore_modes(self, params: CsiParams) -> None:
         r"""Restore saved DEC private modes for ``XTRESTORE`` (``CSI ? Pm r``).
 
-        Applies each previously saved mode through :meth:`_apply_mode` so
-        screen-switching (``?1049``), synchronized-output (``?2026``), and
-        margin (``?69``) transitions execute identically to ``DECSET`` /
-        ``DECRST``.
+        Applies each previously saved mode whose effective state differs from
+        the saved value through :meth:`_apply_mode` so screen-switching
+        (``?1049``), synchronized-output (``?2026``), and margin (``?69``)
+        transitions execute identically to ``DECSET`` / ``DECRST`` without
+        disturbing unchanged modes.
 
         Parameters
         ----------
@@ -4195,7 +4204,11 @@ class Terminal:
         if not self._profile.screen.xtsave_enabled or not self._saved_private_modes:
             return
         if not params.values:
-            items = list(self._saved_private_modes.items())
+            items = [
+                (m, v)
+                for m, v in self._saved_private_modes.items()
+                if m != Mode.SYNCHRONIZED_OUTPUT
+            ]
         else:
             items = []
             for idx, code in enumerate(params.values):
@@ -4207,9 +4220,27 @@ class Terminal:
                     m = Mode(DEC_PRIVATE_MASK | code)
                 except ValueError:
                     continue
-                if m in self._saved_private_modes:
+                if m in ALT_SCREEN_MODES:
+                    saved_alt = next(
+                        (
+                            self._saved_private_modes[alt_m]
+                            for alt_m in ALT_SCREEN_MODES
+                            if alt_m in self._saved_private_modes
+                        ),
+                        None,
+                    )
+                    if saved_alt is not None:
+                        items.append((m, saved_alt))
+                elif m in self._saved_private_modes:
                     items.append((m, self._saved_private_modes[m]))
         for m, saved_enabled in items:
+            cur_enabled = (
+                self._screens.active_is_alt
+                if m in ALT_SCREEN_MODES
+                else self._modes.is_set(m)
+            )
+            if cur_enabled == saved_enabled:
+                continue
             self._apply_mode(
                 int(m) & ~DEC_PRIVATE_MASK,
                 private=True,
