@@ -64,11 +64,10 @@ reflows soft-wrapped lines across history and the viewport:
 
 `libvt` bundles two-stage lookup tables generated from Unicode 17.0.0 data
 (`EastAsianWidth`, UAX #29 `GraphemeBreakProperty`, `emoji-data`, and
-`DerivedCoreProperties` `InCB`). {func}`~libvt.display_width` computes column
-widths, and enabling DEC mode `?2027`
-({attr}`~libvt.modes.Mode.GRAPHEME_CLUSTERING`) groups ZWJ emoji, Regional
-Indicator flag pairs, Indic conjuncts, and `VS15` / `VS16` variation sequences
-into display cells:
+`DerivedCoreProperties` `InCB`) to compute cell column widths, and enabling DEC
+mode `?2027` ({attr}`~libvt.modes.Mode.GRAPHEME_CLUSTERING`) groups ZWJ emoji,
+Regional Indicator flag pairs, Indic conjuncts, and `VS15` / `VS16` variation
+sequences into display cells:
 
 ```python
 >>> term = libvt.Terminal(rows=2, cols=10)

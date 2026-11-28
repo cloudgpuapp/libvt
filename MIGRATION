@@ -14,6 +14,32 @@ downstream projects (and `>=0.x,<0.y` once `0.1.0` is released).
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
+### Curated PEP 562 `libvt` root exports (#43)
+
+Top-level {mod}`libvt` now exports only {class}`~libvt.style.Appearance`,
+{class}`~libvt.screen.Cell`, {class}`~libvt.events.Event`,
+{exc}`~libvt.exc.LibVtError`, {class}`~libvt.config.Limits`,
+{class}`~libvt.config.Policy`, {class}`~libvt.config.Profile`,
+{exc}`~libvt.exc.ProtocolError`, {class}`~libvt.screen.Screen`,
+{class}`~libvt.terminal.Snapshot`, {class}`~libvt.style.Style`,
+{class}`~libvt.terminal.Terminal`, `__version__`,
+{func}`~libvt.terminal.render`, and {func}`~libvt.terminal.strip` via lazy PEP
+562 attribute lookup. Import modes, styles, events, parsers, input encoders, and
+sequence explainers from their owning submodules:
+
+```python
+# Before
+from libvt import AnsiColor, KeyEvent, Mode, Parser, StopOn, explain
+
+# After
+from libvt.codec import explain
+from libvt.input import KeyEvent
+from libvt.modes import Mode
+from libvt.parser import Parser
+from libvt.style import AnsiColor
+from libvt.terminal import StopOn
+```
+
 ### `Policy.clipboard_read` and `allow_checksum_report` removal (#40)
 
 {class}`~libvt.config.Policy` removes `allow_checksum_report` and replaces

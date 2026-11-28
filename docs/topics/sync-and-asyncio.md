@@ -34,9 +34,10 @@ and stops at `?2026l` ({attr}`StopOn.SYNC_END <libvt.terminal.StopOn.SYNC_END>`)
 `OSC 133` prompt boundaries, or `OSC 7501` status transitions:
 
 ```python
+>>> from libvt.terminal import StopOn
 >>> batch = b"\x1b[?2026h\x1b[Hf1\x1b[?2026l\x1b[?2026h\x1b[Hf2\x1b[?2026l"
 >>> t = libvt.Terminal(rows=2, cols=8)
->>> step = t.feed_until(batch, stop=libvt.StopOn.SYNC_END)
+>>> step = t.feed_until(batch, stop=StopOn.SYNC_END)
 >>> t.text, step.stopped_on
 ('f1', <StopOn.SYNC_END: 8>)
 ```

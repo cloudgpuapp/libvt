@@ -1,4 +1,4 @@
-"""Cold-path VT byte-stream disassembler for ``libvt.explain()`` and failure dumps."""
+"""Cold-path VT byte-stream disassembler for ``explain()`` and failure dumps."""
 
 from __future__ import annotations
 

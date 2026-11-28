@@ -12,8 +12,10 @@ import typing as t
 import pytest
 
 import libvt
+from libvt._ucd import WidthRole, display_width
 from libvt.config import (
     DEFAULT_PROFILE,
+    ColorScheme,
     Identity,
     InputBehavior,
     Policy,
@@ -35,9 +37,9 @@ from libvt.profiles import (
     LINUX_CONSOLE_PROFILE,
     XTERM_PROFILE,
 )
-from libvt.screen import RowView
-from libvt.style import AnsiColor
-from libvt.terminal import OutputFormat, ResyncReason, StopOn
+from libvt.screen import CursorShape, RowView, ScrollRegion
+from libvt.style import AnsiColor, Hyperlink
+from libvt.terminal import OutputFormat, ResyncReason, ScreenDelta, StopOn, SyncToken
 
 
 class TmuxVersionCase(t.NamedTuple):
@@ -214,7 +216,7 @@ def test_right_margin_vs16_zwsp_bmp_slicing_and_no_autowrap_fast_path() -> None:
 
     no_wrap = libvt.Terminal(rows=2, cols=4)
     no_wrap.feed("\x1b[?7lABC\u26a0\ufe0f".encode())
-    assert (libvt.display_width(no_wrap[0].text) <= 4, no_wrap[0, 3].width) == (True, 1)
+    assert (display_width(no_wrap[0].text) <= 4, no_wrap[0, 3].width) == (True, 1)
 
     t0 = time.monotonic()
     no_wrap.feed_str("\x1b[1;1H" + ("ABCD" * 2_500) + "!")
@@ -359,7 +361,7 @@ def test_changes_since_watermarks_and_replica_equivalence() -> None:
     rep_rows_hist: list[RowView] = []
     rep_rows_view: list[RowView] = []
 
-    def _step(tok: libvt.SyncToken | None) -> libvt.ScreenDelta:
+    def _step(tok: SyncToken | None) -> ScreenDelta:
         delta = term.changes_since(tok)
         delta.apply_lines(rep_lines_hist, rep_lines_view)
         delta.apply_rows(rep_rows_hist, rep_rows_view)
@@ -423,7 +425,7 @@ def test_changes_since_watermarks_and_replica_equivalence() -> None:
     # SyncToken is opaque per Terminal; mutating another Terminal never bumps it.
     other_term = libvt.Terminal(rows=2, cols=6)
     tok_before_other = term.sync_token()
-    assert not dataclasses.is_dataclass(libvt.SyncToken)
+    assert not dataclasses.is_dataclass(SyncToken)
     assert not hasattr(tok_before_other, "terminal_id")
     assert not hasattr(tok_before_other, "_terminal_id")
     assert not hasattr(tok_before_other, "modes")
@@ -439,7 +441,7 @@ def test_changes_since_watermarks_and_replica_equivalence() -> None:
             == ResyncReason.TERMINAL_MISMATCH
         )
     with pytest.raises(TypeError):
-        libvt.SyncToken()
+        SyncToken()
     with pytest.raises(AttributeError):
         t.cast("t.Any", tok_before_other).extra = 1
     with pytest.raises(TypeError):
@@ -479,7 +481,7 @@ def test_changes_since_watermarks_and_replica_equivalence() -> None:
     sd_lr = libvt.Terminal(rows=4, cols=6)
     sd_lr.feed("ABCDE日12".encode() + b"\x1b[?69h\x1b[3;6s\x1b[1;1H\x1b[T\x1b[?69l")
     assert sd_lr[1].wrapped is False
-    assert sd_lr[1, 5].width_role != libvt.WidthRole.SPACER_HEAD
+    assert sd_lr[1, 5].width_role != WidthRole.SPACER_HEAD
 
     il_lr = libvt.Terminal(rows=3, cols=6)
     il_lr.feed("ABCDE日1234".encode() + b"\x1b[?69h\x1b[2;5s\x1b[2;2H\x1b[L")
@@ -496,7 +498,7 @@ def test_changes_since_watermarks_and_replica_equivalence() -> None:
     alt_rz.feed(b"\x1b[?1049h" + "ABC日".encode())
     alt_rz.resize(rows=3, cols=6)
     alt_rz.feed(b"\x1b[1;5HXY")
-    assert alt_rz[0, 3].width_role != libvt.WidthRole.SPACER_HEAD
+    assert alt_rz[0, 3].width_role != WidthRole.SPACER_HEAD
     assert alt_rz[0].text == "ABC XY"
 
     # Seeded replica & _Row write-barrier fingerprint fuzzer.
@@ -589,7 +591,7 @@ def test_bce_strips_hyperlink_su_history_and_vt_formatter_roundtrip() -> None:
         b"CD\x1b[2X\r\n"
         b"EF\x1b[1;1H\x1b[1;2r\x1b[1L\x1b[r\x1b]8;;\x07"
     )
-    assert bce_t[1, 0].hyperlink == libvt.Hyperlink(uri="https://example.com", id="1")
+    assert bce_t[1, 0].hyperlink == Hyperlink(uri="https://example.com", id="1")
     for r_i, c_i in ((0, 0), (0, 5), (1, 2), (1, 3)):
         assert bce_t[r_i, c_i].style.bg == AnsiColor.GREEN
         assert bce_t[r_i, c_i].hyperlink is None
@@ -667,7 +669,7 @@ def test_bce_strips_hyperlink_su_history_and_vt_formatter_roundtrip() -> None:
 def test_profile_decstr_decsc_declrmm_and_top_margin_history() -> None:
     """``DEFAULT`` vs ``TMUX_PROFILE`` split ``DECSTR``, ``DECSC``, and ``?69``."""
     # 1. DECSTR on DEFAULT / XTERM resets only VT510 soft-reset state.
-    for prof in (DEFAULT_PROFILE, libvt.XTERM_PROFILE):
+    for prof in (DEFAULT_PROFILE, XTERM_PROFILE):
         dt = libvt.Terminal(rows=4, cols=8, profile=prof)
         dt.feed(
             b"\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[>1u"
@@ -675,20 +677,20 @@ def test_profile_decstr_decsc_declrmm_and_top_margin_history() -> None:
             b"\x1b[31m\x1b]8;;https://example.com\x07\x1b[5 q\x1b)0\x0e"
             b"\x1b[2;2H\x1b7\x1b[!p"
         )
-        assert dt.modes.is_set(libvt.Mode.MOUSE_VT200) is True
-        assert dt.modes.is_set(libvt.Mode.MOUSE_SGR) is True
-        assert dt.modes.is_set(libvt.Mode.BRACKETED_PASTE) is True
+        assert dt.modes.is_set(Mode.MOUSE_VT200) is True
+        assert dt.modes.is_set(Mode.MOUSE_SGR) is True
+        assert dt.modes.is_set(Mode.BRACKETED_PASTE) is True
         assert int(dt.kitty_keyboard_flags) == (
             1 if prof.input.kitty_keyboard_enabled else 0
         )
-        assert dt.modes.is_set(libvt.Mode.IRM) is False
-        assert dt.modes.is_set(libvt.Mode.DECOM) is False
-        assert dt.modes.is_set(libvt.Mode.DECAWM) is True
-        assert dt.modes.is_set(libvt.Mode.DECTCEM) is True
-        assert dt.modes.is_set(libvt.Mode.DECLRMM) is False
+        assert dt.modes.is_set(Mode.IRM) is False
+        assert dt.modes.is_set(Mode.DECOM) is False
+        assert dt.modes.is_set(Mode.DECAWM) is True
+        assert dt.modes.is_set(Mode.DECTCEM) is True
+        assert dt.modes.is_set(Mode.DECLRMM) is False
         assert dt.cursor.visible is True
-        assert (dt.cursor.shape, dt.cursor.blinking) == (libvt.CursorShape.BLOCK, True)
-        assert dt.screen.scroll_region == libvt.ScrollRegion(0, 3, 0, 7)
+        assert (dt.cursor.shape, dt.cursor.blinking) == (CursorShape.BLOCK, True)
+        assert dt.screen.scroll_region == ScrollRegion(0, 3, 0, 7)
         dt.feed(b"l\x1b8")
         assert dt[dt.cursor.row, 0].style.fg is None
         assert (dt.cursor.row, dt.cursor.col) == (0, 0)
@@ -714,7 +716,7 @@ def test_profile_decstr_decsc_declrmm_and_top_margin_history() -> None:
     assert tm_sc.drain_replies() == b"\x1b[?1048;0$y"
     assert (tm_sc.cursor.row, tm_sc.cursor.col) == (2, 0)
     tm_sc.feed(b"\x1b[?69h\x1b[?69$p\x1b[2;5H\x1b[5;10s\x1b[4;7H\x1b[u")
-    assert tm_sc.modes.is_set(libvt.Mode.DECLRMM) is False
+    assert tm_sc.modes.is_set(Mode.DECLRMM) is False
     assert tm_sc.drain_replies() == b"\x1b[?69;0$y"
     assert (tm_sc.cursor.row, tm_sc.cursor.col) == (1, 4)
 
@@ -890,10 +892,10 @@ def test_osc_palette_dynamic_colors_decrqm_xtsmgraphics_and_notifications() -> N
     edge_t2.feed(b"\x1b[32769$p\x1b[33775$p\x1b[?32769$p\x1b[33817h\x1b[?1007l")
     assert edge_t2.screens.active_is_alt is False
     assert edge_t2.drain_replies() == b"\x1b[32769;0$y\x1b[33775;0$y\x1b[?32769;0$y"
-    vt_1007 = edge_t2.snapshot().format(libvt.OutputFormat.VT)
+    vt_1007 = edge_t2.snapshot().format(OutputFormat.VT)
     restored_1007 = libvt.Terminal(rows=2, cols=8)
     restored_1007.feed(vt_1007.encode())
-    assert restored_1007.modes.is_set(libvt.Mode.ALTERNATE_SCROLL) is False
+    assert restored_1007.modes.is_set(Mode.ALTERNATE_SCROLL) is False
     edge_t2.feed(b"\x1b]7;file://localhost/%ff\x07")
     assert edge_t2.cwd != ""
 
@@ -1011,9 +1013,9 @@ def test_committed_appearance_sync_hold_set_theme_2031_and_decsnm() -> None:
 
     iso_theme = libvt.Terminal(rows=2, cols=8)
     iso_theme.feed(b"hi\x1b[?2026h")
-    iso_theme.set_theme(scheme=libvt.ColorScheme.LIGHT)
-    assert iso_theme.committed.appearance.scheme == libvt.ColorScheme.DARK
-    assert iso_theme.snapshot().appearance.scheme == libvt.ColorScheme.LIGHT
+    iso_theme.set_theme(scheme=ColorScheme.LIGHT)
+    assert iso_theme.committed.appearance.scheme == ColorScheme.DARK
+    assert iso_theme.snapshot().appearance.scheme == ColorScheme.LIGHT
 
     term = libvt.Terminal(rows=2, cols=10)
     tok0 = term.sync_token()
@@ -1040,7 +1042,7 @@ def test_committed_appearance_sync_hold_set_theme_2031_and_decsnm() -> None:
     # Host set_theme() vs guest overrides + ?2031 CSI ? 997 ; Ps n notifications.
     term.feed(b"\x1b[?2031h")
     term.set_theme(
-        scheme=libvt.ColorScheme.LIGHT,
+        scheme=ColorScheme.LIGHT,
         bg_rgb=(250, 250, 250),
         palette={1: (200, 10, 20), 2: (10, 180, 30)},
     )
@@ -1088,7 +1090,7 @@ def test_committed_appearance_sync_hold_set_theme_2031_and_decsnm() -> None:
         rows=1,
         cols=4,
         profile=Profile(
-            queries=libvt.QueryBehavior(fg_rgb=(12, 34, 56), bg_rgb=(200, 210, 220)),
+            queries=QueryBehavior(fg_rgb=(12, 34, 56), bg_rgb=(200, 210, 220)),
         ),
     )
     prof_html_t.feed(b"ok")
@@ -1109,7 +1111,7 @@ def test_committed_appearance_sync_hold_set_theme_2031_and_decsnm() -> None:
     tok_pre_decstr = term.sync_token()
     term.feed(b"\x1b[!p")
     assert term.modes.is_set(Mode.DECSCNM) is True
-    assert term.appearance.scheme == libvt.ColorScheme.LIGHT
+    assert term.appearance.scheme == ColorScheme.LIGHT
     assert 3 not in dict(term.appearance.palette_overrides)
     assert term.changes_since(tok_pre_decstr).appearance_changed is True
 
@@ -1120,4 +1122,4 @@ def test_committed_appearance_sync_hold_set_theme_2031_and_decsnm() -> None:
     # RIS resets ?5 DECSCNM while preserving host theme.
     term.feed(b"\x1bc")
     assert term.modes.is_set(Mode.DECSCNM) is False
-    assert term.appearance.scheme == libvt.ColorScheme.LIGHT
+    assert term.appearance.scheme == ColorScheme.LIGHT

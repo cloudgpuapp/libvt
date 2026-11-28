@@ -92,12 +92,13 @@ focus reporting (`?1004`), bracketed paste (`?2004`), `XTMODKEYS`
 the active screen's {class}`~libvt.input.KittyKeyboardStack`:
 
 ```python
+>>> from libvt.input import KeyEvent
 >>> term = libvt.Terminal(rows=4, cols=20)
 >>> term.feed(b"\x1b[?1h")
->>> term.encode(libvt.KeyEvent.parse("up"))
+>>> term.encode(KeyEvent.parse("up"))
 b'\x1bOA'
 >>> term.feed(b"\x1b[>4;2m")
->>> term.encode(libvt.KeyEvent.parse("ctrl+;"))
+>>> term.encode(KeyEvent.parse("ctrl+;"))
 b'\x1b[27;5;59~'
 ```
 

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-import libvt
 from libvt.config import Profile, UnicodeBehavior
+from libvt.parser import Parser
 from libvt.pytest_plugin import TerminalFactory
 from libvt.terminal import FlightRecorder, Terminal
 from libvt.testing import assert_screen, assert_screen_box, format_screen_box
@@ -14,13 +14,13 @@ from libvt.testing import assert_screen, assert_screen_box, format_screen_box
 def test_pytest_fixtures_and_assert_screen_literal_borders(
     vt_terminal: Terminal,
     vt_factory: TerminalFactory,
-    vt_parser: libvt.Parser,
+    vt_parser: Parser,
     vt_recorder: FlightRecorder,
 ) -> None:
     """``vt_*`` fixtures wire recorders; ``assert_screen`` keeps ACS borders."""
     assert (vt_terminal.rows, vt_terminal.cols) == (24, 80)
     assert vt_terminal.recorder is vt_recorder
-    assert isinstance(vt_parser, libvt.Parser)
+    assert isinstance(vt_parser, Parser)
 
     bordered = vt_factory(rows=3, cols=5)
     bordered.feed(b"\x1b(0lqqqk\r\nx X x\r\nmqqqj\x1b(B")

@@ -12,6 +12,7 @@ import libvt
 import libvt.events as vt_events
 from libvt.config import (
     ClipboardReadPolicy,
+    ColorScheme,
     Limits,
     Policy,
     Profile,
@@ -25,6 +26,7 @@ from libvt.events import (
     ColorSchemeQueried,
     CwdSource,
     Event,
+    InBandResize,
     Passthrough,
     ProgramStatusChanged,
     PromptKind,
@@ -107,7 +109,7 @@ def test_osc_133_osc_7_osc_52_queries_and_tmux_passthrough() -> None:
         rows=3,
         cols=20,
         scrollback=20,
-        profile=Profile(queries=QueryBehavior(color_scheme=libvt.ColorScheme.LIGHT)),
+        profile=Profile(queries=QueryBehavior(color_scheme=ColorScheme.LIGHT)),
         record_events=True,
     )
     for idx in range(4):
@@ -220,7 +222,7 @@ def test_osc_133_osc_7_osc_52_queries_and_tmux_passthrough() -> None:
     assert b"\x1bP1+r544e=" in replies
     assert b"\x1b]10;rgb:" in replies
     assert b"\x1b[?997;2n" in replies
-    assert ColorSchemeQueried(scheme=libvt.ColorScheme.LIGHT) in term.drain_events()
+    assert ColorSchemeQueried(scheme=ColorScheme.LIGHT) in term.drain_events()
 
     term.feed(b"\x1bPtmux;\x1b\x1b]2;spoofed-title\x07\x1b\\")
     assert term.title == ""
@@ -417,7 +419,7 @@ def test_passive_observer_policy_clipboard_read_event_and_ground_state() -> None
     assert obs.drain_replies() == b""
     obs_events = obs.drain_events()
     assert any(isinstance(e, ColorSchemeQueried) for e in obs_events)
-    assert any(isinstance(e, libvt.InBandResize) for e in obs_events)
+    assert any(isinstance(e, InBandResize) for e in obs_events)
 
     # ClipboardReadPolicy.EMIT_EVENT emits ClipboardReadRequested with 0 reply bytes;
     # enqueue_reply() delivers host-supplied bytes explicitly (bounded by limits).

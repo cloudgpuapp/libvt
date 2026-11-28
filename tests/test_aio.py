@@ -16,8 +16,10 @@ import pytest
 
 import libvt
 from libvt.aio import AsyncSession, AsyncTerminalStream, _pack_winsize, open_pty
+from libvt.config import ColorScheme, ScreenBehavior
 from libvt.exc import TerminalTimeoutError
 from libvt.input import MouseAction, MouseButton, MouseEvent
+from libvt.modes import Mode
 from libvt.parser import ParserState
 
 
@@ -62,7 +64,7 @@ async def test_async_terminal_stream_sync_coalescing_replies_and_timeout() -> No
     reader.feed_data(b"\x1b[?2031h")
     await stream.pump_once()
     stream.terminal.enqueue_reply(b"\x1b]52;c;aGk=\x07")
-    stream.terminal.set_theme(scheme=libvt.ColorScheme.LIGHT)
+    stream.terminal.set_theme(scheme=ColorScheme.LIGHT)
     await stream.drain()
     assert bytes(writer.buffer) == b"\x1b[1;7R\x1b]52;c;aGk=\x07\x1b[?997;2n"
     await stream.aclose()
@@ -216,7 +218,7 @@ async def test_stream_eof_aclose_and_straddling_sync_frame_wakeups() -> None:
 
     mode_term = libvt.Terminal(rows=2, cols=20)
     mode_term.feed(b"BEFORE\x1b[?2026h\x1b[HAFTER")
-    mode_term.modes.set_mode(libvt.Mode.SYNCHRONIZED_OUTPUT, enabled=False)
+    mode_term.modes.set_mode(Mode.SYNCHRONIZED_OUTPUT, enabled=False)
     mode_term.feed(b" NEW")
     assert mode_term.synchronized is False
     assert mode_term.committed.text == "AFTER NEW"
@@ -309,9 +311,7 @@ async def test_pty_session_write_queue_paste_ordering_resize_and_cancel() -> Non
     packed_ws = _pack_winsize(
         1_000,
         1_000,
-        libvt.Profile(
-            screen=libvt.ScreenBehavior(cell_width_px=100, cell_height_px=100)
-        ),
+        libvt.Profile(screen=ScreenBehavior(cell_width_px=100, cell_height_px=100)),
     )
     assert struct.unpack("HHHH", packed_ws) == (1_000, 1_000, 65_535, 65_535)
     gen_after_close = sess.terminal.committed_generation

@@ -1,7 +1,8 @@
-"""Package smoke, import-hygiene, top-level helper, and docstring tests for libvt."""
+"""Package smoke, PEP 562 lazy-root, import-hygiene, and docstring tests."""
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import importlib
 import importlib.metadata
@@ -13,52 +14,111 @@ import subprocess
 import sys
 import tomllib
 
+import pytest
+
 import libvt
+from libvt import __about__
+from libvt._ucd import UNICODE_VERSION, display_width, sanitize_terminal_text
+from libvt.style import AnsiColor
+
+_EXPECTED_ROOT_ALL = {
+    "Appearance",
+    "Cell",
+    "Event",
+    "LibVtError",
+    "Limits",
+    "Policy",
+    "Profile",
+    "ProtocolError",
+    "Screen",
+    "Snapshot",
+    "Style",
+    "Terminal",
+    "__version__",
+    "render",
+    "strip",
+}
 
 
-def test_package_metadata() -> None:
-    """Package metadata fields match the published distribution identity."""
-    assert libvt.__title__ == "libvt"
-    assert libvt.__package_name__ == "libvt"
-    assert libvt.__license__ == "MIT"
+def test_package_metadata_and_pep562_root_exports() -> None:
+    """``libvt`` exposes the 15-symbol quickstart surface lazily via PEP 562."""
+    assert __about__.__title__ == "libvt"
+    assert __about__.__package_name__ == "libvt"
+    assert __about__.__license__ == "MIT"
     assert libvt.__version__.startswith("0.0.")
+    assert set(libvt.__all__) == _EXPECTED_ROOT_ALL
+    assert set(dir(libvt)) >= _EXPECTED_ROOT_ALL
+    for name in _EXPECTED_ROOT_ALL:
+        val = getattr(libvt, name)
+        assert val is not None
+        if name != "__version__":
+            exp_mod, _ = libvt._LAZY_EXPORTS[name]
+            assert val.__module__ == exp_mod
+            assert val.__module__ != "libvt"
+    missing_attr = "AnsiColor"
+    with pytest.raises(AttributeError, match="has no attribute 'AnsiColor'"):
+        getattr(libvt, missing_attr)
+
+    # AST-verify if t.TYPE_CHECKING imports in libvt/__init__.py match _LAZY_EXPORTS.
+    init_src = pathlib.Path(libvt.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(init_src)
+    tc_exports: dict[str, tuple[str, str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.If):
+            for stmt in node.body:
+                if isinstance(stmt, ast.ImportFrom) and stmt.module is not None:
+                    for alias in stmt.names:
+                        tc_exports[alias.asname or alias.name] = (
+                            stmt.module,
+                            alias.name,
+                        )
+    assert tc_exports == libvt._LAZY_EXPORTS
+    assert set(tc_exports) | {"__version__"} == set(libvt.__all__)
 
 
-def test_import_libvt_leaves_optional_subsystems_unloaded() -> None:
-    """Importing ``libvt`` in a fresh interpreter avoids heavy stdlib/plugin modules."""
-    proc = subprocess.run(
-        (
-            sys.executable,
-            "-c",
-            (
-                "import sys, libvt; "
-                "assert 'asyncio' not in sys.modules, list(sys.modules); "
-                "assert 'pty' not in sys.modules, list(sys.modules); "
-                "assert 'termios' not in sys.modules, list(sys.modules); "
-                "assert 'pytest' not in sys.modules, list(sys.modules)"
-            ),
-        ),
-        capture_output=True,
-        text=True,
-        check=False,
+def test_import_libvt_and_pytest_plugin_leave_subsystems_unloaded() -> None:
+    """Fresh ``import libvt`` and ``import libvt.pytest_plugin`` stay cold."""
+    root_script = (
+        "import sys, libvt; "
+        "assert 'libvt.terminal' not in sys.modules, list(sys.modules); "
+        "assert 'libvt._ucd' not in sys.modules, list(sys.modules); "
+        "assert 'libvt.codec' not in sys.modules, list(sys.modules); "
+        "assert 'asyncio' not in sys.modules, list(sys.modules); "
+        "assert 'pty' not in sys.modules, list(sys.modules); "
+        "assert 'termios' not in sys.modules, list(sys.modules); "
+        "assert 'pytest' not in sys.modules, list(sys.modules)"
     )
-    assert proc.returncode == 0, proc.stderr
+    plugin_script = (
+        "import sys, libvt.pytest_plugin; "
+        "assert 'libvt.terminal' not in sys.modules, list(sys.modules); "
+        "assert 'libvt._ucd' not in sys.modules, list(sys.modules); "
+        "assert 'asyncio' not in sys.modules, list(sys.modules); "
+        "assert 'pty' not in sys.modules, list(sys.modules)"
+    )
+    for snippet in (root_script, plugin_script):
+        proc = subprocess.run(
+            (sys.executable, "-c", snippet),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
 
 
 def test_top_level_render_strip_and_unicode_helpers() -> None:
-    """Top-level helpers render, strip, and measure terminal text."""
+    """Top-level helpers render and strip; ``_ucd`` measures terminal text."""
     rendered = libvt.render(b"\x1b[1;32mok\x1b[0m\r\ndone", rows=4, cols=10)
     assert rendered == "ok\ndone"
 
     term = libvt.Terminal(rows=4, cols=10)
     term.feed(b"\x1b[1;32mok\x1b[0m\r\ndone")
-    assert term[0, 0].style.fg == libvt.AnsiColor.GREEN
+    assert term[0, 0].style.fg == AnsiColor.GREEN
 
     assert libvt.strip(b"\x1b[31mred\x1b[0m green") == "red green"
-    assert libvt.UNICODE_VERSION >= "15.0.0"
-    assert libvt.display_width("日本") == 4
-    assert libvt.display_width("🧑‍🌾") == 2
-    assert libvt.sanitize_terminal_text("safe\u202eevil\x07") == "safe\\u202eevil\\x07"
+    assert UNICODE_VERSION >= "15.0.0"
+    assert display_width("日本") == 4
+    assert display_width("🧑‍🌾") == 2
+    assert sanitize_terminal_text("safe\u202eevil\x07") == "safe\\u202eevil\\x07"
 
 
 def test_public_dataclass_attributes_documented() -> None:
@@ -95,6 +155,8 @@ def test_contrib_tmux_decoupling_and_core_isolation() -> None:
     profile_script = (
         "import sys; from libvt.contrib.tmux import tmux_profile; "
         "assert tmux_profile.__module__ == 'libvt.contrib.tmux.profile'; "
+        "assert 'libvt.terminal' not in sys.modules; "
+        "assert 'libvt._ucd' not in sys.modules; "
         "assert 'libvt.contrib.tmux.capture' not in sys.modules; "
         "assert 'libvt.contrib.tmux.control' not in sys.modules"
     )
@@ -102,6 +164,8 @@ def test_contrib_tmux_decoupling_and_core_isolation() -> None:
         "import sys; from libvt.contrib.tmux import unescape_tmux_control_output; "
         "assert unescape_tmux_control_output.__module__ == "
         "'libvt.contrib.tmux.control'; "
+        "assert 'libvt.terminal' not in sys.modules; "
+        "assert 'libvt._ucd' not in sys.modules; "
         "assert 'libvt.contrib.tmux.profile' not in sys.modules; "
         "assert 'libvt.contrib.tmux.capture' not in sys.modules"
     )

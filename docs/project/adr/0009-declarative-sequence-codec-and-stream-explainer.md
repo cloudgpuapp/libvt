@@ -11,7 +11,7 @@ Accepted. 2026-11-21.
 When debugging a failing `tmux`, TUI, or shell test, raw byte dumps such as
 `b"\x1b[?2026h\x1b[38:2::40:120:200m\x1b]7501;state=working\x1b\\"` are tedious
 to decode by hand. Outsider architecture reviews highlighted the value of a
-declarative sequence explainer (`libvt.explain(data)` and `python -m libvt
+declarative sequence explainer (`libvt.codec.explain(data)` and `python -m libvt
 explain`), while performance profiling showed that routing `Terminal.feed()`'s
 hot loop through boxed `Token` -> `Registry` -> `Command` objects degrades
 throughput by `4-8x`.
@@ -53,7 +53,7 @@ Keep hot-path emulation and cold-path sequence disassembly cleanly separated:
 ### Positive
 
 - Developers and pytest failure hooks (`FlightRecorder`) disassemble arbitrary
-  VT traces with `libvt.explain()` or `python -m libvt explain` with zero
+  VT traces with `libvt.codec.explain()` or `python -m libvt explain` with zero
   impact on `Terminal.feed()` speed.
 
 ### Tradeoffs
