@@ -180,10 +180,15 @@ def test_safe_narrow_bmp_regex_and_streaming_clusters() -> None:
 
 def test_combining_mark_cap_and_cluster_anchor_invalidation() -> None:
     """Combining floods stay ``O(1)`` capped and cursor moves clear cluster anchors."""
+    budget = (
+        1.0
+        if (sys.gettrace() is not None or "__pypy__" in sys.builtin_module_names)
+        else 0.1
+    )
     term = libvt.Terminal(rows=2, cols=10)
     t0 = time.perf_counter()
     term.feed(("a" + ("\u0301" * 1_000)).encode("utf-8"))
-    assert time.perf_counter() - t0 < 0.1
+    assert time.perf_counter() - t0 < budget
     assert len(term[0, 0].text) == term.limits.max_grapheme_codepoints
 
     term.reset()

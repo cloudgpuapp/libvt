@@ -140,6 +140,14 @@ prof = Profile(
 
 ### What's new
 
+#### `PyPy 3.12` CI certification and `TerminalTimeoutError` reduction fix (#32)
+
+{exc}`~libvt.exc.TerminalTimeoutError` preserves `errno`, `strerror`, and
+filenames across `pickle` protocols `0`–`5` when `args` is replaced with a
+custom two-element tuple, and CI certifies `PyPy 3.12` (`UV_PYTHON=pypy@3.12`)
+across `array('Q')` / `memoryview` rows, moving-GC cycles, and JIT throughput
+benchmarks.
+
 #### `XTSAVE`/`XTRESTORE`, legacy input modes, and `AsyncSession` (#29, #42)
 
 {class}`~libvt.terminal.Terminal` implements `XTSAVE` (`CSI ? Pm s`) and

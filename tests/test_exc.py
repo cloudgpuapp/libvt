@@ -227,7 +227,17 @@ def test_timeout_error_slots_subclasses_copy_pickle_and_exception_group() -> Non
     one_arg_os.filename = "/dev/pts/0"
     one_arg_os.filename2 = "/dev/pts/1"
 
+    two_arg_custom_os = _ErrnoTimeoutError(errno.ETIMEDOUT, "PTY stalled", "/dev/pts/2")
+    two_arg_custom_os.args = ("%1", "127.0.0.1")
+
     for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+        tac_rt = pickle.loads(pickle.dumps(two_arg_custom_os, protocol=proto))
+        assert tac_rt.args == ("%1", "127.0.0.1")
+        assert (tac_rt.errno, tac_rt.strerror, tac_rt.filename) == (
+            errno.ETIMEDOUT,
+            "PTY stalled",
+            "/dev/pts/2",
+        )
         cs_rt = pickle.loads(pickle.dumps(custom_sig, protocol=proto))
         assert type(cs_rt) is _CustomSigTimeoutError
         assert (cs_rt.host, cs_rt.port, cs_rt.args, cs_rt.eof) == (

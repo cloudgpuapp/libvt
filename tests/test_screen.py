@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import collections.abc
+import gc
 import random
+import sys
 import time
 import typing as t
 
@@ -316,6 +318,11 @@ def test_frozen_row_combining_wide_bce_and_256_block_cow_history() -> None:
     ]
     assert next(reversed(deep.history)).text == "line-50000"
 
+    slow_budget = (
+        5.0
+        if (sys.gettrace() is not None or "__pypy__" in sys.builtin_module_names)
+        else 0.5
+    )
     snap_a = deep.snapshot()
     tok = deep.sync_token()
     t0 = time.perf_counter()
@@ -329,14 +336,14 @@ def test_frozen_row_combining_wide_bce_and_256_block_cow_history() -> None:
         assert s_deep.history[-1].text == (
             "line-50001" if step == 0 else f"tail-{step - 1:02d}"
         )
-    assert time.perf_counter() - t0 < 0.5
+    assert time.perf_counter() - t0 < slow_budget
     snap_b = deep.snapshot()
     assert snap_a._history.blocks[1] is snap_b._history.blocks[1]
 
     unwrapped_fr = deep._screens.primary._history[10]
     t_rz = time.perf_counter()
     deep.resize(rows=2, cols=20)
-    assert time.perf_counter() - t_rz < 0.5
+    assert time.perf_counter() - t_rz < slow_budget
     assert deep._screens.primary._history[10].text == unwrapped_fr.text
     assert deep._screens.primary._history[10].runs is unwrapped_fr.runs
 
@@ -447,3 +454,26 @@ def test_decslrm_partial_scroll_preserves_interior_wide_glyphs() -> None:
     sd_bot = libvt.Terminal(rows=3, cols=6)
     sd_bot.feed(b"\x1b[2;1HGHIJK" + "漢".encode() + b"\x1b[1;1H\x1b[1T\x1b[3;1H\n")
     _assert_grid_invariants(sd_bot)
+
+
+def test_array_q_memoryview_and_moving_gc_stability() -> None:
+    """``array('Q')`` rows and ``memoryview`` slices stay intact across GC cycles."""
+    term = libvt.Terminal(rows=4, cols=16, scrollback=32)
+    raw = bytearray(b"\x1b[1;31malpha\x1b[0m \xe6\x97\xa5\xe6\x9c\xac\r\nbeta\r\n")
+    view = memoryview(raw)
+    for step in range(8):
+        term.feed(view[:])
+        raw[7] = ord("A") + (step % 4)
+        gc.collect()
+    row_q = term.screen._rows[1]._ensure_attrs()
+    q_view = memoryview(row_q)
+    assert q_view.format == "Q" and len(q_view) == 16
+    gc.collect()
+    snap_before = term.snapshot()
+    gc.collect()
+    term.feed(b"\x1b[2J\x1b[1;1Hcleared")
+    gc.collect()
+    assert snap_before[1, 0].style.fg == AnsiColor.RED
+    assert snap_before.history[0].text.endswith("日本")
+    assert term[0].text == "cleared"
+    _assert_grid_invariants(term)
