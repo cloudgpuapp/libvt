@@ -201,6 +201,20 @@ def test_contrib_tmux_decoupling_and_core_isolation() -> None:
         )
         assert proc.returncode == 0, proc.stderr
 
+    import libvt.contrib.tmux as tmux_pkg
+
+    assert tmux_pkg.__file__ is not None
+    tm_tree = ast.parse(pathlib.Path(tmux_pkg.__file__).read_text(encoding="utf-8"))
+    tm_tc: dict[str, tuple[str, str]] = {}
+    for node in tm_tree.body:
+        if isinstance(node, ast.If):
+            for stmt in node.body:
+                if isinstance(stmt, ast.ImportFrom) and stmt.module is not None:
+                    for alias in stmt.names:
+                        tm_tc[alias.asname or alias.name] = (stmt.module, alias.name)
+    assert tm_tc == tmux_pkg._LAZY_EXPORTS
+    assert set(tm_tc) == set(tmux_pkg.__all__)
+
 
 def test_cross_platform_classifiers_and_ci_workflows() -> None:
     """Dist metadata, ``pyproject.toml``, and CI declare Linux, macOS, and Windows."""

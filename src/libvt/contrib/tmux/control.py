@@ -1,11 +1,31 @@
-r"""``tmux -CC`` control-mode byte-stream unescaping."""
+r"""``tmux -C`` / ``-CC`` byte-oriented control-mode parser and pane sync."""
 
 from __future__ import annotations
 
 import collections.abc
+import enum
+import os
 import re
+import typing as t
+from dataclasses import dataclass
+
+if t.TYPE_CHECKING:
+    from libvt.config import Limits, Policy, Profile
+    from libvt.contrib.tmux.capture import TmuxCaptureResult
+    from libvt.terminal import Terminal
 
 _OCTAL_ESCAPE_RE = re.compile(rb"\\([0-3][0-7]{2})")
+_PARTIAL_OCTAL_TAIL_RE = re.compile(rb"\\(?:[0-3][0-7]?)?\Z")
+_GUARD_LINE_RE = re.compile(rb"^%(begin|end|error) (-?[0-9]+) ([0-9]+) ([0-9]+)\Z")
+_DCS_CC_PREFIX = b"\x1bP1000p"
+_SAFE_TMUX_ARG_RE = re.compile(r"\A[A-Za-z0-9_./-]+\Z")
+
+
+def _tmux_quote(arg: str) -> str:
+    """Single-quote *arg* for ``tmux`` ``cmd-parse.y`` (including ``%`` and ``:``)."""
+    if _SAFE_TMUX_ARG_RE.match(arg):
+        return arg
+    return "'" + arg.replace("'", r"'\''") + "'"
 
 
 def unescape_tmux_control_output(data: collections.abc.Buffer | str) -> bytes:
@@ -40,13 +60,927 @@ def unescape_tmux_control_output(data: collections.abc.Buffer | str) -> bytes:
     raw = (
         data.encode("utf-8", errors="surrogateescape")
         if isinstance(data, str)
-        else bytes(data)
+        else bytes(memoryview(data).cast("B"))
     )
     if b"\\" not in raw:
         return raw
     return _OCTAL_ESCAPE_RE.sub(lambda m: bytes((int(m.group(1), 8),)), raw)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TmuxCommandBlock:
+    r"""Completed ``%begin`` .. ``%end`` / ``%error`` control-mode reply block.
+
+    Attributes
+    ----------
+    timestamp : int
+        Epoch timestamp field from ``%begin <ts> <num> <flags>``.
+    command_number : int
+        Monotonic ``tmux`` command queue item number.
+    flags : int
+        Guard flags (``1`` for commands issued by this control client).
+    lines : tuple[bytes, ...]
+        Raw output lines emitted inside the guard block (excluding ``\n``).
+    is_error : bool
+        ``True`` when closed by ``%error`` rather than ``%end``.
+    truncated : bool
+        ``True`` when ``max_line_bytes`` or ``max_block_bytes`` truncated output.
+
+    References
+    ----------
+    - `tmux/tmux control.c — control_write_guard (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/control.c#L530-L548>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.control import TmuxCommandBlock
+    >>> TmuxCommandBlock(timestamp=1, command_number=2, flags=1, lines=(b"ok",)).lines
+    (b'ok',)
+    """
+
+    timestamp: int
+    command_number: int
+    flags: int
+    lines: tuple[bytes, ...]
+    is_error: bool = False
+    truncated: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TmuxOutput:
+    r"""Unescaped ``%output %<pane_id> <data>`` byte notification.
+
+    Attributes
+    ----------
+    pane_id : str
+        Pane identifier including leading ``%`` (e.g. ``"%0"``).
+    data : bytes
+        Octal-unescaped raw pane output bytes (preserving split UTF-8).
+
+    References
+    ----------
+    - `tmux/tmux control.c — control_append_data (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/control.c#L823-L841>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.control import TmuxOutput
+    >>> TmuxOutput(pane_id="%0", data=b"hi").pane_id
+    '%0'
+    """
+
+    pane_id: str
+    data: bytes
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TmuxExtendedOutput:
+    r"""Unescaped ``%extended-output %<pane_id> <age> : <data>`` notification.
+
+    Attributes
+    ----------
+    pane_id : str
+        Pane identifier including leading ``%`` (e.g. ``"%0"``).
+    age_ms : int
+        Milliseconds buffered in ``tmux`` prior to delivery.
+    data : bytes
+        Octal-unescaped raw pane output bytes following ``" : "``.
+
+    References
+    ----------
+    - `tmux/tmux control.c — CLIENT_CONTROL_PAUSEAFTER (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/control.c#L819-L823>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.control import TmuxExtendedOutput
+    >>> TmuxExtendedOutput(pane_id="%1", age_ms=25, data=b"x").age_ms
+    25
+    """
+
+    pane_id: str
+    age_ms: int
+    data: bytes
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TmuxPause:
+    """``%pause %<pane_id>`` flow-control notification.
+
+    Attributes
+    ----------
+    pane_id : str
+        Paused pane identifier (e.g. ``"%0"``).
+
+    References
+    ----------
+    - `tmux/tmux control.c — control_pause_pane (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/control.c#L601-L611>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.control import TmuxPause
+    >>> TmuxPause(pane_id="%0").pane_id
+    '%0'
+    """
+
+    pane_id: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TmuxContinue:
+    """``%continue %<pane_id>`` flow-control notification.
+
+    Attributes
+    ----------
+    pane_id : str
+        Resumed pane identifier (e.g. ``"%0"``).
+
+    References
+    ----------
+    - `tmux/tmux control.c — control_continue_pane (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/control.c#L380-L393>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.control import TmuxContinue
+    >>> TmuxContinue(pane_id="%0").pane_id
+    '%0'
+    """
+
+    pane_id: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TmuxLayoutChange:
+    """``%layout-change @<win> <layout> <visible_layout> <flags>`` notification.
+
+    Attributes
+    ----------
+    window_id : str
+        Window identifier (e.g. ``"@1"``).
+    layout : str
+        Full window layout descriptor.
+    visible_layout : str
+        Visible window layout descriptor.
+    raw_flags : str
+        Raw window flag string (``""`` on older ``tmux`` formats).
+
+    References
+    ----------
+    - `tmux/tmux control-notify.c — control_notify_window_layout_changed (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/control-notify.c#L62-L79>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.control import TmuxLayoutChange
+    >>> TmuxLayoutChange(window_id="@0", layout="a", visible_layout="a").window_id
+    '@0'
+    """
+
+    window_id: str
+    layout: str
+    visible_layout: str
+    raw_flags: str = ""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TmuxSubscriptionChanged:
+    """``%subscription-changed <name> $<sess> <win> <idx> <pane> : <value>``.
+
+    Attributes
+    ----------
+    name : str
+        Subscription identifier registered via ``refresh-client -B``.
+    session_id : str
+        Session identifier (e.g. ``"$0"``).
+    window_id : str
+        Window identifier (e.g. ``"@1"`` or ``"-"``).
+    window_index : str
+        Window index string (or ``"-"``).
+    pane_id : str
+        Pane identifier (e.g. ``"%0"`` or ``"-"``).
+    value : str
+        Evaluated format string after ``" : "``.
+
+    References
+    ----------
+    - `tmux/tmux control.c — control_Initialized / subscriptions (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/control.c#L261-L320>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.control import TmuxSubscriptionChanged
+    >>> TmuxSubscriptionChanged(
+    ...     name="s", session_id="$0", window_id="-", window_index="-",
+    ...     pane_id="-", value="1",
+    ... ).value
+    '1'
+    """
+
+    name: str
+    session_id: str
+    window_id: str
+    window_index: str
+    pane_id: str
+    value: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TmuxExit:
+    """``%exit [reason]`` control client termination notification.
+
+    Attributes
+    ----------
+    reason : str
+        Optional server exit or detach reason (``""`` when clean).
+
+    References
+    ----------
+    - `tmux/tmux client.c — %exit notification (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/client.c#L418-L428>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.control import TmuxExit
+    >>> TmuxExit(reason="detached").reason
+    'detached'
+    """
+
+    reason: str = ""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TmuxNotification:
+    """Fallback ``%<name> ...`` control-mode notification record.
+
+    Attributes
+    ----------
+    name : str
+        Notification tag without leading ``%`` (e.g. ``"sessions-changed"``).
+    args : bytes
+        Raw trailing bytes on the notification line.
+
+    References
+    ----------
+    - `tmux/tmux control-notify.c (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/control-notify.c#L1-L220>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.control import TmuxNotification
+    >>> TmuxNotification(name="sessions-changed", args=b"").name
+    'sessions-changed'
+    """
+
+    name: str
+    args: bytes = b""
+
+
+#: Union of typed events emitted by :meth:`TmuxControlParser.feed`.
+type TmuxControlEvent = (
+    TmuxCommandBlock
+    | TmuxOutput
+    | TmuxExtendedOutput
+    | TmuxPause
+    | TmuxContinue
+    | TmuxLayoutChange
+    | TmuxSubscriptionChanged
+    | TmuxExit
+    | TmuxNotification
+)
+
+
+class TmuxControlParser:
+    r"""Streaming sans-I/O byte parser for ``tmux -C`` / ``-CC`` stdout.
+
+    Operates strictly on raw ``bytes`` so multi-byte UTF-8 sequences split
+    across consecutive ``%output`` or ``%extended-output`` lines reassemble
+    cleanly inside :class:`~libvt.terminal.Terminal` without ``U+FFFD`` loss,
+    and strips optional ``tmux -CC`` ``DCS 1000p`` (``ESC P 1000p`` .. ``ST``)
+    framing automatically.
+
+    Parameters
+    ----------
+    max_line_bytes : int, default 4_194_304
+        Maximum bytes buffered for a single unterminated wire line.
+    max_block_bytes : int, default 33_554_432
+        Maximum cumulative bytes retained inside an open ``%begin`` block.
+
+    Raises
+    ------
+    ValueError
+        If *max_line_bytes* or *max_block_bytes* is less than ``64``.
+
+    References
+    ----------
+    - `tmux/tmux control.c (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/control.c#L530-L858>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.control import TmuxControlParser
+    >>> p = TmuxControlParser()
+    >>> p.feed(b"%output %0 hi\\012\n")
+    [TmuxOutput(pane_id='%0', data=b'hi\n')]
+    """
+
+    __slots__ = (
+        "_block_bytes",
+        "_block_truncated",
+        "_line_buf",
+        "_line_overflow",
+        "_max_block_bytes",
+        "_max_line_bytes",
+        "_open_block",
+    )
+
+    def __init__(
+        self,
+        *,
+        max_line_bytes: int = 4_194_304,
+        max_block_bytes: int = 33_554_432,
+    ) -> None:
+        if max_line_bytes < 64 or max_block_bytes < 64:
+            msg = "max_line_bytes and max_block_bytes must be >= 64"
+            raise ValueError(msg)
+        self._max_line_bytes = max_line_bytes
+        self._max_block_bytes = max_block_bytes
+        self._line_buf = bytearray()
+        self._line_overflow = False
+        self._open_block: tuple[int, int, int, list[bytes]] | None = None
+        self._block_bytes = 0
+        self._block_truncated = False
+
+    @property
+    def at_line_boundary(self) -> bool:
+        """Return ``True`` when no partial wire line or open block is buffered.
+
+        Examples
+        --------
+        >>> from libvt.contrib.tmux.control import TmuxControlParser
+        >>> TmuxControlParser().at_line_boundary
+        True
+        """
+        return not self._line_buf and self._open_block is None
+
+    def feed(self, data: collections.abc.Buffer) -> list[TmuxControlEvent]:
+        r"""Feed raw ``tmux -C`` / ``-CC`` wire bytes and return parsed events.
+
+        Parameters
+        ----------
+        data : collections.abc.Buffer
+            Arbitrary byte chunk read from ``tmux`` stdout.
+
+        Returns
+        -------
+        list[TmuxControlEvent]
+            Completed command blocks and notifications parsed from *data*.
+
+        Examples
+        --------
+        >>> from libvt.contrib.tmux.control import TmuxControlParser
+        >>> p = TmuxControlParser()
+        >>> p.feed(b"%exit\n")
+        [TmuxExit(reason='')]
+        """
+        buf: bytes | bytearray = (
+            data
+            if isinstance(data, (bytes, bytearray))
+            else bytes(memoryview(data).cast("B"))
+        )
+        events: list[TmuxControlEvent] = []
+        pos = 0
+        n = len(buf)
+        while pos < n:
+            nl = buf.find(b"\n", pos)
+            if nl == -1:
+                rem_len = n - pos
+                if not self._line_overflow:
+                    if len(self._line_buf) + rem_len <= self._max_line_bytes:
+                        self._line_buf.extend(buf[pos:])
+                    else:
+                        take = max(0, self._max_line_bytes - len(self._line_buf))
+                        if take > 0:
+                            self._line_buf.extend(buf[pos : pos + take])
+                        self._line_overflow = True
+                if (
+                    self._open_block is None
+                    and not self._line_overflow
+                    and self._line_buf == b"\x1b\\"
+                ):
+                    self._line_buf.clear()
+                break
+
+            if self._line_buf or self._line_overflow:
+                was_truncated = self._line_overflow
+                if not self._line_overflow:
+                    seg_len = nl - pos
+                    if len(self._line_buf) + seg_len <= self._max_line_bytes:
+                        self._line_buf.extend(buf[pos:nl])
+                    else:
+                        take = max(0, self._max_line_bytes - len(self._line_buf))
+                        if take > 0:
+                            self._line_buf.extend(buf[pos : pos + take])
+                        was_truncated = True
+                raw_line = bytes(self._line_buf)
+                self._line_buf.clear()
+                self._line_overflow = False
+            else:
+                seg_len = nl - pos
+                if seg_len <= self._max_line_bytes:
+                    raw_line = bytes(buf[pos:nl])
+                    was_truncated = False
+                else:
+                    raw_line = bytes(buf[pos : pos + self._max_line_bytes])
+                    was_truncated = True
+            pos = nl + 1
+
+            if not was_truncated and raw_line.endswith(b"\r"):
+                raw_line = raw_line[:-1]
+            ev = self._process_line(raw_line, was_truncated=was_truncated)
+            if ev is not None:
+                events.append(ev)
+        return events
+
+    @staticmethod
+    def _unescape_payload(payload: bytes, *, was_truncated: bool) -> bytes:
+        if was_truncated:
+            payload = _PARTIAL_OCTAL_TAIL_RE.sub(b"", payload)
+        return unescape_tmux_control_output(payload)
+
+    def _process_line(
+        self,
+        line: bytes,
+        *,
+        was_truncated: bool,
+    ) -> TmuxControlEvent | None:
+        if self._open_block is None:
+            line = line.removeprefix(_DCS_CC_PREFIX)
+            if line == b"\x1b\\" or not line:
+                return None
+            if not was_truncated:
+                m = _GUARD_LINE_RE.match(line)
+                if m is not None and m.group(1) == b"begin":
+                    ts = int(m.group(2))
+                    num = int(m.group(3))
+                    fl = int(m.group(4))
+                    self._open_block = (ts, num, fl, [])
+                    self._block_bytes = 0
+                    self._block_truncated = False
+                    return None
+        else:
+            open_ts, open_num, open_fl, body_lines = self._open_block
+            if not was_truncated:
+                m = _GUARD_LINE_RE.match(line)
+                if m is not None and m.group(1) in (b"end", b"error"):
+                    ts = int(m.group(2))
+                    num = int(m.group(3))
+                    fl = int(m.group(4))
+                    if (ts, num, fl) == (open_ts, open_num, open_fl):
+                        trunc = self._block_truncated
+                        self._open_block = None
+                        self._block_bytes = 0
+                        self._block_truncated = False
+                        return TmuxCommandBlock(
+                            timestamp=open_ts,
+                            command_number=open_num,
+                            flags=open_fl,
+                            lines=tuple(body_lines),
+                            is_error=(m.group(1) == b"error"),
+                            truncated=trunc,
+                        )
+            if was_truncated:
+                self._block_truncated = True
+            if self._block_bytes + len(line) <= self._max_block_bytes:
+                body_lines.append(line)
+                self._block_bytes += len(line)
+            else:
+                self._block_truncated = True
+            return None
+
+        if not line.startswith(b"%"):
+            return None
+
+        if line.startswith(b"%output "):
+            rest = line[8:]
+            sp = rest.find(b" ")
+            if sp == -1:
+                return TmuxOutput(
+                    pane_id=rest.decode("ascii", errors="replace"),
+                    data=b"",
+                )
+            pane_id = rest[:sp].decode("ascii", errors="replace")
+            return TmuxOutput(
+                pane_id=pane_id,
+                data=self._unescape_payload(
+                    rest[sp + 1 :],
+                    was_truncated=was_truncated,
+                ),
+            )
+
+        if line.startswith(b"%extended-output "):
+            rest = line[17:]
+            sep = rest.find(b" : ")
+            if sep != -1:
+                hdr = rest[:sep].split(b" ")
+                if len(hdr) >= 2:
+                    pane_id = hdr[0].decode("ascii", errors="replace")
+                    try:
+                        age = int(hdr[1])
+                    except ValueError:
+                        age = 0
+                    return TmuxExtendedOutput(
+                        pane_id=pane_id,
+                        age_ms=age,
+                        data=self._unescape_payload(
+                            rest[sep + 3 :],
+                            was_truncated=was_truncated,
+                        ),
+                    )
+
+        if line.startswith(b"%pause "):
+            return TmuxPause(pane_id=line[7:].strip().decode("ascii", errors="replace"))
+
+        if line.startswith(b"%continue "):
+            return TmuxContinue(
+                pane_id=line[10:].strip().decode("ascii", errors="replace"),
+            )
+
+        if line.startswith(b"%layout-change "):
+            parts = line[15:].decode("utf-8", errors="replace").split(" ", 3)
+            if len(parts) >= 3:
+                return TmuxLayoutChange(
+                    window_id=parts[0],
+                    layout=parts[1],
+                    visible_layout=parts[2],
+                    raw_flags=parts[3] if len(parts) == 4 else "",
+                )
+
+        if line.startswith(b"%subscription-changed "):
+            rest = line[22:]
+            sep = rest.find(b" : ")
+            if sep != -1:
+                hdr_s = rest[:sep].decode("utf-8", errors="replace").split(" ")
+                if len(hdr_s) >= 5:
+                    return TmuxSubscriptionChanged(
+                        name=hdr_s[0],
+                        session_id=hdr_s[1],
+                        window_id=hdr_s[2],
+                        window_index=hdr_s[3],
+                        pane_id=hdr_s[4],
+                        value=rest[sep + 3 :].decode("utf-8", errors="replace"),
+                    )
+
+        if line == b"%exit" or line.startswith(b"%exit "):
+            reason = (
+                line[6:].rstrip(b"\x1b\\").decode("utf-8", errors="replace")
+                if len(line) > 5
+                else ""
+            )
+            return TmuxExit(reason=reason)
+
+        sp = line.find(b" ")
+        if sp == -1:
+            return TmuxNotification(name=line[1:].decode("ascii", errors="replace"))
+        return TmuxNotification(
+            name=line[1:sp].decode("ascii", errors="replace"),
+            args=line[sp + 1 :],
+        )
+
+
+class TmuxAttachPhase(enum.StrEnum):
+    """Lifecycle phase of sans-I/O two-phase :class:`TmuxPaneSync`.
+
+    References
+    ----------
+    - `tmux/tmux cmd-refresh-client.c — -A pause / continue (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/cmd-refresh-client.c#L103-L138>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.control import TmuxAttachPhase
+    >>> TmuxAttachPhase.LIVE.value
+    'live'
+    """
+
+    UNATTACHED = "unattached"
+    PAUSING = "pausing"
+    CAPTURING = "capturing"
+    LIVE = "live"
+    PAUSED = "paused"
+    FAILED = "failed"
+
+
+class TmuxPaneSync:
+    r"""Sans-I/O two-phase ``tmux -C`` / ``-CC`` pane-attachment coordinator.
+
+    Implements the non-pipelined pause barrier (``refresh-client -A '%N:pause'``
+    followed by a nonce-tagged ``display-message`` ack) and a single atomic
+    ``capture-pane`` + ``capture-pane -P -p -C`` + ``refresh-client -A
+    '%N:continue'`` command batch so ``tmux`` executes capture and resume in one
+    ``cmdq_next`` turn without dropping live PTY bytes.
+
+    Parameters
+    ----------
+    pane_id : str
+        Target ``tmux`` pane identifier (e.g. ``"%0"``).
+    tmux_version : tuple[int, int] | str, default "3.8a"
+        Target ``tmux`` version string or ``(major, minor)`` tuple.
+    scrollback : int, default 2_000
+        Scrollback capacity for the reconstructed :class:`~libvt.terminal.Terminal`.
+    profile : Profile | None, default None
+        Optional inner-pane profile (defaults to ``tmux_profile(tmux_version)``).
+    policy : Policy | None, default None
+        Optional security/reply policy (defaults to ``TMUX_OBSERVER_POLICY``).
+    limits : Limits | None, default None
+        Optional terminal resource limits.
+
+    Attributes
+    ----------
+    pane_id : str
+        Target pane identifier (``"%<digits>"``).
+    tmux_version : tuple[int, int] | str
+        Configured ``tmux`` version.
+    scrollback : int
+        Configured scrollback capacity in lines.
+    capture_result : TmuxCaptureResult | None
+        Completed baseline capture result once :attr:`phase` reaches ``LIVE``.
+    terminal : Terminal | None
+        Live synchronized :class:`~libvt.terminal.Terminal` once ``LIVE``.
+
+    Raises
+    ------
+    ValueError
+        If *pane_id* is not ``"%<ascii_digits>"`` or *tmux_version* is invalid.
+
+    References
+    ----------
+    - `tmux/tmux cmd-refresh-client.c — -A pause / continue (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/cmd-refresh-client.c#L103-L138>`__
+    - `tmux/tmux cmd-capture-pane.c — -P pending escape bytes (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/cmd-capture-pane.c#L186-L207>`__
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.control import TmuxAttachPhase, TmuxPaneSync
+    >>> sync = TmuxPaneSync("%0")
+    >>> "refresh-client -A '%0:pause'" in sync.begin_attach()
+    True
+    >>> sync.phase == TmuxAttachPhase.PAUSING
+    True
+    """
+
+    __slots__ = (
+        "_capture_cmd_obj",
+        "_collected_blocks",
+        "_expected_blocks",
+        "_limits",
+        "_pause_marker",
+        "_phase",
+        "_policy",
+        "_profile",
+        "capture_result",
+        "pane_id",
+        "scrollback",
+        "terminal",
+        "tmux_version",
+    )
+
+    def __init__(
+        self,
+        pane_id: str,
+        *,
+        tmux_version: tuple[int, int] | str = "3.8a",
+        scrollback: int = 2_000,
+        profile: Profile | None = None,
+        policy: Policy | None = None,
+        limits: Limits | None = None,
+    ) -> None:
+        if (
+            not pane_id.startswith("%")
+            or not pane_id[1:].isascii()
+            or not pane_id[1:].isdigit()
+        ):
+            msg = f"pane_id must be '%<ascii_digits>', got {pane_id!r}"
+            raise ValueError(msg)
+        from libvt.contrib.tmux.profile import parse_tmux_version
+
+        parse_tmux_version(tmux_version)
+        self.pane_id = pane_id
+        self.tmux_version = tmux_version
+        self.scrollback = scrollback
+        self._profile = profile
+        self._policy = policy
+        self._limits = limits
+        self._phase = TmuxAttachPhase.UNATTACHED
+        self._pause_marker = b""
+        self._expected_blocks = 0
+        self._collected_blocks: list[TmuxCommandBlock] = []
+        self._capture_cmd_obj: object = None
+        self.capture_result: TmuxCaptureResult | None = None
+        self.terminal: Terminal | None = None
+
+    @property
+    def phase(self) -> TmuxAttachPhase:
+        """Return current :class:`TmuxAttachPhase`.
+
+        Examples
+        --------
+        >>> from libvt.contrib.tmux.control import TmuxPaneSync
+        >>> TmuxPaneSync("%0").phase.value
+        'unattached'
+        """
+        return self._phase
+
+    def begin_attach(self) -> str:
+        r"""Start Phase 1 pause barrier and return the ``tmux -C`` command line.
+
+        Returns
+        -------
+        str
+            ``;``-chained ``refresh-client -A '%N:pause'`` + nonce barrier line
+            to write (followed by ``\n``) to the control client's stdin.
+
+        Examples
+        --------
+        >>> from libvt.contrib.tmux.control import TmuxPaneSync
+        >>> TmuxPaneSync("%2").begin_attach().startswith("refresh-client -A '%2:pause'")
+        True
+        """
+        marker = f"__LIBVT_PAUSED_{os.urandom(6).hex()}__"
+        self._pause_marker = marker.encode("ascii")
+        self._phase = TmuxAttachPhase.PAUSING
+        self._expected_blocks = 0
+        self._collected_blocks.clear()
+        return (
+            f"refresh-client -A '{self.pane_id}:pause' ; "
+            f"display-message -p -t '{self.pane_id}' '{marker}'"
+        )
+
+    def _build_capture_batch(self) -> str:
+        from libvt.contrib.tmux.capture import build_tmux_capture_command
+
+        cap_cmd = build_tmux_capture_command(
+            self.pane_id,
+            tmux_version=self.tmux_version,
+        )
+        self._capture_cmd_obj = cap_cmd
+        subcmds: list[list[str]] = [[]]
+        for tok in cap_cmd.argv:
+            if tok == ";":
+                subcmds.append([])
+            else:
+                subcmds[-1].append(tok)
+        subcmds = [s for s in subcmds if s]
+        subcmds.append(["capture-pane", "-P", "-p", "-C", "-t", self.pane_id])
+        subcmds.append(["refresh-client", "-A", f"{self.pane_id}:continue"])
+        self._expected_blocks = len(subcmds)
+        self._collected_blocks.clear()
+        return " ; ".join(" ".join(_tmux_quote(arg) for arg in sub) for sub in subcmds)
+
+    def handle_event(self, event: TmuxControlEvent) -> str | None:
+        """Advance attachment state on *event*; return next command or ``None``.
+
+        Parameters
+        ----------
+        event : TmuxControlEvent
+            Parsed event from :meth:`TmuxControlParser.feed`.
+
+        Returns
+        -------
+        str | None
+            Next ``tmux`` command batch to send on stdin, or ``None``.
+
+        Raises
+        ------
+        libvt.exc.ProtocolError
+            If ``tmux`` returns ``%error`` or a truncated capture block during
+            attachment (setting :attr:`phase` to ``TmuxAttachPhase.FAILED``).
+
+        Examples
+        --------
+        >>> from libvt.contrib.tmux.control import TmuxCommandBlock, TmuxPaneSync
+        >>> sync = TmuxPaneSync("%0")
+        >>> cmd1 = sync.begin_attach()
+        >>> marker = cmd1.rsplit("'", 2)[1].encode("ascii")
+        >>> cmd2 = sync.handle_event(
+        ...     TmuxCommandBlock(
+        ...         timestamp=1, command_number=2, flags=1, lines=(marker,)
+        ...     )
+        ... )
+        >>> "capture-pane" in (cmd2 or "") and ":continue" in (cmd2 or "")
+        True
+        """
+        if isinstance(event, (TmuxOutput, TmuxExtendedOutput)):
+            if (
+                event.pane_id == self.pane_id
+                and self._phase == TmuxAttachPhase.LIVE
+                and self.terminal is not None
+            ):
+                self.terminal.feed(event.data)
+            return None
+
+        if isinstance(event, TmuxPause):
+            if event.pane_id == self.pane_id and self._phase == TmuxAttachPhase.LIVE:
+                self._phase = TmuxAttachPhase.PAUSED
+            return None
+
+        if isinstance(event, TmuxContinue):
+            if event.pane_id == self.pane_id and self._phase == TmuxAttachPhase.PAUSED:
+                self._phase = TmuxAttachPhase.LIVE
+            return None
+
+        if not isinstance(event, TmuxCommandBlock) or event.flags != 1:
+            return None
+
+        if self._phase == TmuxAttachPhase.PAUSING:
+            if event.is_error:
+                from libvt.exc import ProtocolError
+
+                self._phase = TmuxAttachPhase.FAILED
+                err_txt = b"\n".join(event.lines).decode("utf-8", errors="replace")
+                msg = f"tmux pause failed for {self.pane_id}: {err_txt}"
+                raise ProtocolError(msg)
+            if event.lines != (self._pause_marker,):
+                return None
+            self._phase = TmuxAttachPhase.CAPTURING
+            return self._build_capture_batch()
+
+        if self._phase == TmuxAttachPhase.CAPTURING:
+            from libvt.config import DEFAULT_LIMITS
+            from libvt.contrib.tmux.capture import TmuxCaptureCommand
+            from libvt.contrib.tmux.profile import TMUX_OBSERVER_POLICY, tmux_profile
+            from libvt.exc import ProtocolError
+
+            cap_cmd = t.cast("TmuxCaptureCommand", self._capture_cmd_obj)
+            if not self._collected_blocks:
+                if event.is_error:
+                    self._phase = TmuxAttachPhase.FAILED
+                    err_txt = b"\n".join(event.lines).decode("utf-8", errors="replace")
+                    msg = f"tmux capture failed for {self.pane_id}: {err_txt}"
+                    raise ProtocolError(msg)
+                pre_prefix = f"{cap_cmd.nonce}:PRE:".encode("ascii")
+                if not event.lines or not event.lines[0].startswith(pre_prefix):
+                    return None
+            if event.is_error or event.truncated:
+                self._phase = TmuxAttachPhase.FAILED
+                err_txt = b"\n".join(event.lines).decode("utf-8", errors="replace")
+                msg = f"tmux capture incomplete/error for {self.pane_id}: {err_txt}"
+                raise ProtocolError(msg)
+
+            self._collected_blocks.append(event)
+            if len(self._collected_blocks) < self._expected_blocks:
+                return None
+
+            cap_blocks = self._collected_blocks[:-2]
+            pend_block = self._collected_blocks[-2]
+            combined_lines = [
+                ln.decode("utf-8", errors="surrogateescape")
+                for blk in cap_blocks
+                for ln in blk.lines
+            ]
+            eff_profile = (
+                tmux_profile(self.tmux_version)
+                if self._profile is None
+                else self._profile
+            )
+            eff_policy = TMUX_OBSERVER_POLICY if self._policy is None else self._policy
+            eff_limits = DEFAULT_LIMITS if self._limits is None else self._limits
+            res = cap_cmd.parse(
+                combined_lines,
+                scrollback=self.scrollback,
+                profile=eff_profile,
+                policy=eff_policy,
+                limits=eff_limits,
+            )
+            if pend_block.lines:
+                pending_raw = unescape_tmux_control_output(b"".join(pend_block.lines))
+                if pending_raw:
+                    res.terminal.feed(pending_raw)
+            self.capture_result = res
+            self.terminal = res.terminal
+            self._collected_blocks.clear()
+            self._expected_blocks = 0
+            self._phase = TmuxAttachPhase.LIVE
+            return None
+
+        return None
+
+
 __all__ = [
+    "TmuxAttachPhase",
+    "TmuxCommandBlock",
+    "TmuxContinue",
+    "TmuxControlEvent",
+    "TmuxControlParser",
+    "TmuxExit",
+    "TmuxExtendedOutput",
+    "TmuxLayoutChange",
+    "TmuxNotification",
+    "TmuxOutput",
+    "TmuxPaneSync",
+    "TmuxPause",
+    "TmuxSubscriptionChanged",
     "unescape_tmux_control_output",
 ]
