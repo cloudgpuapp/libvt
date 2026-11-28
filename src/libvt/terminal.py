@@ -6,6 +6,7 @@ import base64
 import binascii
 import collections
 import collections.abc
+import dataclasses
 import enum
 import html
 import itertools
@@ -58,11 +59,13 @@ from libvt.events import (
     Bell,
     ClipboardWrite,
     ColorSchemeQueried,
+    CwdSource,
     EraseCause,
     Event,
     InBandResize,
     KittyCommand,
     KittyGraphic,
+    KnownEvent,
     Passthrough,
     ProgramStatusChanged,
     PromptKind,
@@ -71,11 +74,13 @@ from libvt.events import (
     Rect,
     RenderHoldChanged,
     ScreenErased,
+    ShellCommandReported,
+    ShellPropertyChanged,
     SixelData,
     SixelGraphic,
     TitleChanged,
+    TitleTarget,
     UnhandledSequence,
-    WindowRenamed,
     WorkingDirectoryChanged,
 )
 from libvt.exc import ProtocolError
@@ -1264,7 +1269,104 @@ def _utf8_len(text: str) -> int:
     return len(text) if text.isascii() else len(text.encode("utf-8", "surrogatepass"))
 
 
-def _event_byte_cost(event: Event) -> int:
+_KNOWN_EVENT_TYPES: frozenset[type[Event]] = frozenset(
+    {
+        Bell,
+        ClipboardWrite,
+        ColorSchemeQueried,
+        InBandResize,
+        KittyGraphic,
+        Passthrough,
+        ProgramStatusChanged,
+        PromptMark,
+        RenderHoldChanged,
+        ScreenErased,
+        ShellCommandReported,
+        ShellPropertyChanged,
+        SixelGraphic,
+        TitleChanged,
+        UnhandledSequence,
+        WorkingDirectoryChanged,
+    }
+)
+
+
+def _value_byte_cost(val: object, *, depth: int = 0) -> int:
+    """Estimate UTF-8 and buffer byte cost of an arbitrary event attribute value.
+
+    Parameters
+    ----------
+    val : object
+        Attribute value or nested container element from a custom
+        :class:`~libvt.events.Event` subclass.
+    depth : int
+        Current recursion depth (bounded at ``4``).
+
+    Returns
+    -------
+    int
+        Estimated byte footprint contributed by *val*.
+
+    References
+    ----------
+    - `PEP 557 — Data Classes
+      <https://peps.python.org/pep-0557/>`__
+
+    Examples
+    --------
+    >>> from libvt.terminal import _value_byte_cost
+    >>> _value_byte_cost((b"abc", "日本")) > 9
+    True
+    """
+    if isinstance(val, str):
+        return _utf8_len(val)
+    if isinstance(val, (bytes, bytearray, memoryview)):
+        return len(val)
+    if depth >= 4 or val is None or isinstance(val, (int, float, bool, enum.Enum)):
+        return 0
+    if isinstance(val, collections.abc.Mapping):
+        return 32 + sum(
+            16
+            + _value_byte_cost(k, depth=depth + 1)
+            + _value_byte_cost(v, depth=depth + 1)
+            for k, v in val.items()
+        )
+    if isinstance(val, (tuple, list, set, frozenset)):
+        return 16 + sum(8 + _value_byte_cost(item, depth=depth + 1) for item in val)
+    if dataclasses.is_dataclass(val) and not isinstance(val, type):
+        return 32 + sum(
+            _value_byte_cost(getattr(val, fld.name), depth=depth + 1)
+            for fld in dataclasses.fields(val)
+        )
+    return 0
+
+
+def _known_event_byte_cost(event: KnownEvent) -> int:
+    """Compute byte cost for a built-in :type:`~libvt.events.KnownEvent`.
+
+    Parameters
+    ----------
+    event : KnownEvent
+        Concrete built-in core event instance.
+
+    Returns
+    -------
+    int
+        Estimated byte footprint charged against
+        :attr:`~libvt.config.Limits.max_event_bytes`.
+
+    References
+    ----------
+    - `PEP 695 — Type Parameter Syntax (type aliases)
+      <https://peps.python.org/pep-0695/>`__
+
+    Examples
+    --------
+    >>> from libvt.events import Bell, TitleChanged
+    >>> from libvt.terminal import _known_event_byte_cost
+    >>> _known_event_byte_cost(Bell()), _known_event_byte_cost(TitleChanged(title="hi"))
+    (64, 66)
+    """
     if isinstance(event, Passthrough):
         return 64 + len(event.data)
     if isinstance(event, SixelGraphic):
@@ -1278,10 +1380,13 @@ def _event_byte_cost(event: Event) -> int:
         return 64 + _utf8_len(event.selection) + _utf8_len(event.text)
     if isinstance(event, TitleChanged):
         return 64 + _utf8_len(event.title)
-    if isinstance(event, WindowRenamed):
-        return 64 + _utf8_len(event.name)
     if isinstance(event, WorkingDirectoryChanged):
         return 64 + _utf8_len(event.uri) + _utf8_len(event.path)
+    if isinstance(event, ShellCommandReported):
+        nonce_cost = _utf8_len(event.nonce) if event.nonce is not None else 0
+        return 64 + _utf8_len(event.command) + nonce_cost
+    if isinstance(event, ShellPropertyChanged):
+        return 64 + _utf8_len(event.name) + _utf8_len(event.value)
     if isinstance(event, ProgramStatusChanged):
         cost = 64 + _utf8_len(event.task_id)
         st = event.status
@@ -1311,6 +1416,37 @@ def _event_byte_cost(event: Event) -> int:
     ):
         return 64
     t.assert_never(event)
+
+
+def _event_byte_cost(event: Event) -> int:
+    """Estimate retention byte cost for any :class:`~libvt.events.Event`.
+
+    Parameters
+    ----------
+    event : Event
+        Built-in or third-party :class:`~libvt.events.Event` instance.
+
+    Returns
+    -------
+    int
+        Estimated byte footprint charged against
+        :attr:`~libvt.config.Limits.max_event_bytes`.
+
+    References
+    ----------
+    - `PEP 557 — Data Classes
+      <https://peps.python.org/pep-0557/>`__
+
+    Examples
+    --------
+    >>> from libvt.events import Bell
+    >>> from libvt.terminal import _event_byte_cost
+    >>> _event_byte_cost(Bell())
+    64
+    """
+    if type(event) in _KNOWN_EVENT_TYPES:
+        return _known_event_byte_cost(t.cast("KnownEvent", event))
+    return 32 + _value_byte_cost(event)
 
 
 def _parse_ascii_uint_bytes(raw: bytes, *, max_val: int) -> int | None:
@@ -1380,6 +1516,74 @@ def _parse_osc_rgb(spec: bytes) -> tuple[int, int, int] | None:
 
 def _hex_encode(text: str) -> str:
     return text.encode("utf-8").hex()
+
+
+def _unescape_osc_633(raw: str) -> str:
+    r"""Decode ``OSC 633`` backslash and ``\xAB`` hex-byte escape sequences.
+
+    VS Code shell-integration scripts serialize ``\`` as ``\\`` and ``;`` plus
+    control bytes ``0x00..0x20`` as ``\xAB`` so semicolons inside command text
+    or paths never collide with ``OSC 633`` field delimiters. Split ``OSC 633``
+    fields on ``;`` first, then pass each field through :func:`_unescape_osc_633`.
+    Consecutive ``\xAB`` escapes are buffered and decoded together as UTF-8.
+
+    Parameters
+    ----------
+    raw : str
+        Single semicolon-delimited ``OSC 633`` field before unescaping.
+
+    Returns
+    -------
+    str
+        Unescaped field string.
+
+    References
+    ----------
+    - `VS Code Terminal Shell Integration — Escaping values
+      <https://code.visualstudio.com/docs/terminal/shell-integration>`__
+    - `microsoft/vscode osc633Parser.ts (1.148.0)
+      <https://github.com/microsoft/vscode/blob/1.148.0/src/vs/platform/agentHost/node/osc633Parser.ts#L86-L97>`__
+    - `microsoft/vscode shellIntegrationAddon.ts (1.148.0)
+      <https://github.com/microsoft/vscode/blob/1.148.0/src/vs/platform/terminal/common/xterm/shellIntegrationAddon.ts#L812-L835>`__
+
+    Examples
+    --------
+    >>> from libvt.terminal import _unescape_osc_633
+    >>> _unescape_osc_633(r"printf \\x3b\x3becho\x0aok")
+    'printf \\x3b;echo\nok'
+    >>> _unescape_osc_633(r"/tmp/\xe6\x97\xa5\xe6\x9c\xac")
+    '/tmp/日本'
+    """
+    if "\\" not in raw:
+        return raw
+    out: list[str] = []
+    hex_buf = bytearray()
+    i = 0
+    n = len(raw)
+    while i < n:
+        if raw[i] == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt in ("x", "X") and i + 3 < n:
+                hv = _parse_ascii_hex(raw[i + 2 : i + 4])
+                if hv is not None:
+                    hex_buf.append(hv)
+                    i += 4
+                    continue
+            if hex_buf:
+                out.append(hex_buf.decode("utf-8", errors="replace"))
+                hex_buf.clear()
+            if nxt == "\\":
+                out.append("\\")
+                i += 2
+                continue
+        if hex_buf:
+            out.append(hex_buf.decode("utf-8", errors="replace"))
+            hex_buf.clear()
+        out.append(raw[i])
+        i += 1
+    if hex_buf:
+        out.append(hex_buf.decode("utf-8", errors="replace"))
+    return "".join(out)
 
 
 _TERMINFO_CAPS: dict[str, str] = {
@@ -1495,17 +1699,21 @@ class Terminal:
         self._cluster_len: int = 0
         self._pending_prepend: str = ""
         self._title: str = ""
+        self._icon_title: str = ""
         self._window_name: str = ""
         self._fg_rgb: tuple[int, int, int] = profile.queries.fg_rgb
         self._bg_rgb: tuple[int, int, int] = profile.queries.bg_rgb
         self._cursor_rgb: tuple[int, int, int] = profile.queries.cursor_rgb
         self._palette_overrides: dict[int, tuple[int, int, int]] = {}
         self._title_stack: list[str] = []
+        self._icon_title_stack: list[str] = []
         self._cwd: str = ""
         self._cwd_uri: str = ""
         self._prompt_zones: collections.deque[PromptZone] = collections.deque(
             maxlen=limits.max_prompt_zones,
         )
+        self._last_prompt_osc_code: int = 0
+        self._last_prompt_zone: PromptZone | None = None
         self._status_store = ProgramStatusStore(
             max_records=limits.max_status_records,
         )
@@ -1636,6 +1844,30 @@ class Terminal:
     def title(self) -> str:
         """Return window title set by ``OSC 0`` / ``OSC 2``."""
         return self._title
+
+    @property
+    def icon_title(self) -> str:
+        r"""Return icon title set by ``OSC 0`` / ``OSC 1`` or ``CSI 23 ; 1 t``.
+
+        Returns
+        -------
+        str
+            Current icon/tab title string (``""`` initially and after ``RIS``).
+
+        References
+        ----------
+        - `xterm Control Sequences — Operating System Controls (OSC 0 / 1)
+          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(rows=2, cols=20)
+        >>> term.feed(b"\x1b]1;my-icon\x07\x1b]2;my-win\x07")
+        >>> (term.icon_title, term.title)
+        ('my-icon', 'my-win')
+        """
+        return self._icon_title
 
     @property
     def window_name(self) -> str:
@@ -2175,6 +2407,8 @@ class Terminal:
                     updated_z.append(z)
             if changed_z:
                 self._prompt_zones.clear()
+                self._last_prompt_osc_code = 0
+                self._last_prompt_zone = None
                 self._prompt_zones.extend(updated_z)
                 self._aux_revision += 1
         if not self._modes.is_set(Mode.DECAWM):
@@ -2293,13 +2527,17 @@ class Terminal:
                 self._saved_decsc = _SavedCursor(g_sets=def_g)
                 self._has_alt_saved = False
                 self._prompt_zones.clear()
+                self._last_prompt_osc_code = 0
+                self._last_prompt_zone = None
             self._title = ""
+            self._icon_title = ""
             self._window_name = ""
             self._fg_rgb = self._profile.queries.fg_rgb
             self._bg_rgb = self._profile.queries.bg_rgb
             self._cursor_rgb = self._profile.queries.cursor_rgb
             self._palette_overrides.clear()
             self._title_stack.clear()
+            self._icon_title_stack.clear()
             self._cwd = ""
             self._cwd_uri = ""
             self._status_store.reset()
@@ -2545,6 +2783,8 @@ class Terminal:
         if changed:
             self._prompt_zones.clear()
             self._prompt_zones.extend(updated)
+            self._last_prompt_osc_code = 0
+            self._last_prompt_zone = None
             self._aux_revision += 1
 
     def _linefeed(self, scr: Screen, *, carriage_return: bool = False) -> None:
@@ -4335,14 +4575,60 @@ class Terminal:
                     ch for ch in self._title if " " <= ch <= "~" and ch != "\\"
                 )
                 self._emit_reply(f"\x1b]l{safe_title}\x1b\\".encode("ascii"))
-            elif op == 22:  # push title onto stack
-                if len(self._title_stack) < 16:
+            elif op == 22:  # push icon/window title onto stack
+                sub_op = params.raw_or_default(1, 0)
+                if sub_op in (0, 1) and len(self._icon_title_stack) < 16:
+                    self._icon_title_stack.append(self._icon_title)
+                if sub_op in (0, 2) and len(self._title_stack) < 16:
                     self._title_stack.append(self._title)
-            elif op == 23 and self._title_stack:  # pop title from stack
-                self._before_mutate()
-                self._title = self._title_stack.pop()
-                self._aux_revision += 1
-                self._emit_event(TitleChanged(title=self._title))
+            elif op == 23:  # pop icon/window title from stack
+                sub_op = params.raw_or_default(1, 0)
+                if sub_op == 0:
+                    pop_icon = bool(self._icon_title_stack)
+                    pop_win = bool(self._title_stack)
+                    if pop_icon or pop_win:
+                        self._before_mutate()
+                        if pop_icon:
+                            self._icon_title = self._icon_title_stack.pop()
+                        if pop_win:
+                            self._title = self._title_stack.pop()
+                        self._aux_revision += 1
+                        if pop_icon and pop_win and self._icon_title == self._title:
+                            self._emit_event(
+                                TitleChanged(
+                                    title=self._title,
+                                    target=TitleTarget.BOTH,
+                                )
+                            )
+                        else:
+                            if pop_icon:
+                                self._emit_event(
+                                    TitleChanged(
+                                        title=self._icon_title,
+                                        target=TitleTarget.ICON,
+                                    )
+                                )
+                            if pop_win:
+                                self._emit_event(
+                                    TitleChanged(
+                                        title=self._title,
+                                        target=TitleTarget.WINDOW,
+                                    )
+                                )
+                elif sub_op == 1 and self._icon_title_stack:
+                    self._before_mutate()
+                    self._icon_title = self._icon_title_stack.pop()
+                    self._aux_revision += 1
+                    self._emit_event(
+                        TitleChanged(title=self._icon_title, target=TitleTarget.ICON)
+                    )
+                elif sub_op == 2 and self._title_stack:
+                    self._before_mutate()
+                    self._title = self._title_stack.pop()
+                    self._aux_revision += 1
+                    self._emit_event(
+                        TitleChanged(title=self._title, target=TitleTarget.WINDOW)
+                    )
         else:
             self._unhandled("csi", f"CSI {ch_final}")
 
@@ -4355,32 +4641,80 @@ class Terminal:
         self._before_mutate()
         self._window_name = name
         self._aux_revision += 1
-        self._emit_event(WindowRenamed(name=name))
+        self._emit_event(TitleChanged(title=name, target=TitleTarget.TMUX_WINDOW_NAME))
 
-    def _update_cwd(self, raw_uri: str, *, from_osc7: bool = True) -> None:
+    def _update_cwd(
+        self,
+        raw_uri: str,
+        *,
+        source: CwdSource = CwdSource.OSC_7,
+    ) -> None:
+        r"""Validate and apply a working-directory update for ``OSC 7``/``9;9``/``633``.
+
+        Enforces :attr:`~libvt.config.Policy.osc7_hosts` on ``file://`` URIs
+        while accepting raw directory paths reported by ConEmu ``OSC 9;9`` and
+        VS Code ``OSC 633 ; P ; Cwd=``, sanitizing BiDi/control bytes before
+        storing :attr:`cwd` and emitting
+        :class:`~libvt.events.WorkingDirectoryChanged`.
+
+        Parameters
+        ----------
+        raw_uri : str
+            Raw ``file://`` URI or unescaped filesystem path.
+        source : CwdSource
+            Reporting OSC sequence family.
+
+        References
+        ----------
+        - `ghostty-org/ghostty src/terminal/osc/parsers/report_pwd.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/osc/parsers/report_pwd.zig#L1-L35>`__
+        - `tmux/tmux input.c (3.8)
+          <https://github.com/tmux/tmux/blob/3.8/input.c#L2736-L2741>`__
+        - `microsoft/vscode shellIntegrationAddon.ts (1.148.0)
+          <https://github.com/microsoft/vscode/blob/1.148.0/src/vs/platform/terminal/common/xterm/shellIntegrationAddon.ts#L583-L595>`__
+
+        Examples
+        --------
+        >>> from libvt.events import CwdSource
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(rows=2, cols=20, record_events=True)
+        >>> term._update_cwd("file://localhost/tmp/work", source=CwdSource.OSC_7)
+        >>> term.cwd
+        '/tmp/work'
+        """
         self._before_mutate()
-        cleaned = raw_uri.strip()
+        cleaned = raw_uri if source == CwdSource.OSC_633_P else raw_uri.strip()
         if not cleaned or "\x00" in cleaned:
             self._cwd = ""
             self._cwd_uri = ""
-            self._emit_event(WorkingDirectoryChanged(uri="", path=""))
+            self._emit_event(WorkingDirectoryChanged(uri="", path="", source=source))
             return
         safe_uri = sanitize_terminal_text(cleaned)
         self._cwd_uri = safe_uri
-        if not from_osc7 and not cleaned.startswith("file://"):
+        if source != CwdSource.OSC_7 and not cleaned.startswith("file://"):
             self._cwd = safe_uri
-            self._emit_event(WorkingDirectoryChanged(uri=safe_uri, path=safe_uri))
+            self._emit_event(
+                WorkingDirectoryChanged(
+                    uri=safe_uri,
+                    path=safe_uri,
+                    source=source,
+                )
+            )
             return
         try:
             parsed = urllib.parse.urlsplit(cleaned)
             raw_host = urllib.parse.unquote(parsed.hostname or "").lower()
         except ValueError:
             self._cwd = ""
-            self._emit_event(WorkingDirectoryChanged(uri=safe_uri, path=""))
+            self._emit_event(
+                WorkingDirectoryChanged(uri=safe_uri, path="", source=source)
+            )
             return
         if parsed.scheme.lower() != "file" or not parsed.path.startswith("/"):
             self._cwd = ""
-            self._emit_event(WorkingDirectoryChanged(uri=safe_uri, path=""))
+            self._emit_event(
+                WorkingDirectoryChanged(uri=safe_uri, path="", source=source)
+            )
             return
         allowed_hosts = (
             self._policy.osc7_hosts
@@ -4390,35 +4724,160 @@ class Terminal:
         raw_path = urllib.parse.unquote_to_bytes(parsed.path)
         if b"\x00" in raw_path:
             self._cwd = ""
-            self._emit_event(WorkingDirectoryChanged(uri=safe_uri, path=""))
+            self._emit_event(
+                WorkingDirectoryChanged(uri=safe_uri, path="", source=source)
+            )
             return
         try:
             decoded_path = os.fsdecode(raw_path)
         except UnicodeDecodeError:
             decoded_path = raw_path.decode("utf-8", errors="surrogateescape")
+        safe_path = sanitize_terminal_text(decoded_path)
         if raw_host in allowed_hosts:
-            self._cwd = decoded_path
+            self._cwd = safe_path
         else:
             self._cwd = ""
         self._emit_event(
             WorkingDirectoryChanged(
                 uri=safe_uri,
-                path=sanitize_terminal_text(decoded_path),
+                path=safe_path,
+                source=source,
             ),
         )
 
+    def _record_prompt_mark(
+        self,
+        kind: PromptKind,
+        *,
+        osc_code: int,
+        exit_code: int | None,
+        is_continuation: bool,
+    ) -> None:
+        r"""Record an ``OSC 133`` or ``OSC 633`` semantic prompt boundary.
+
+        Deduplicates cross-protocol ``OSC 133`` + ``OSC 633`` pairs emitted at
+        identical ``(kind, abs_row, col)`` coordinates by dual-instrumented
+        shells (backfilling ``exit_code`` if the second marker supplies it)
+        while keeping consecutive single-protocol markers distinct.
+
+        Parameters
+        ----------
+        kind : PromptKind
+            Semantic boundary marker (``A``, ``B``, ``C``, or ``D``).
+        osc_code : int
+            Originating OSC numeric code (``133`` or ``633``).
+        exit_code : int | None
+            Parsed command exit status on ``D`` markers, else ``None``.
+        is_continuation : bool
+            ``True`` when ``k=c`` / secondary continuation prompt is signaled.
+
+        References
+        ----------
+        - `iTerm2 Proprietary Escape Codes — Shell Integration (OSC 133)
+          <https://iterm2.com/documentation-escape-codes.html>`__
+        - `ghostty-org/ghostty src/terminal/Terminal.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/Terminal.zig#L2169-L2210>`__
+        - `microsoft/vscode osc633Parser.ts (1.148.0)
+          <https://github.com/microsoft/vscode/blob/1.148.0/src/vs/platform/agentHost/node/osc633Parser.ts#L16-L29>`__
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(rows=2, cols=20)
+        >>> term.feed(b"\x1b]133;A\x07\x1b]633;A\x07$ ")
+        >>> len(term.prompt_zones)
+        1
+        """
+        self._before_mutate()
+        scr = self._screens.active
+        if not self._screens.active_is_alt:
+            abs_r = self._screens.primary.scrolled_total + scr._cur_row
+            cur_c = scr._cur_col
+            last = self._last_prompt_zone
+            if (
+                last is not None
+                and self._last_prompt_osc_code != 0
+                and self._last_prompt_osc_code != osc_code
+                and last.kind == kind
+                and last.abs_row == abs_r
+                and last.col == cur_c
+            ):
+                self._last_prompt_osc_code = 0
+                if last.exit_code is None and exit_code is not None:
+                    updated_zone = PromptZone(
+                        kind=kind,
+                        abs_row=abs_r,
+                        col=cur_c,
+                        exit_code=exit_code,
+                    )
+                    self._last_prompt_zone = updated_zone
+                    if self._prompt_zones and self._prompt_zones[-1] == last:
+                        self._prompt_zones[-1] = updated_zone
+                    replaced_queued = False
+                    for ev_idx in range(len(self._events) - 1, -1, -1):
+                        ev_item = self._events[ev_idx]
+                        if isinstance(ev_item, PromptMark) and ev_item.zone == last:
+                            self._events[ev_idx] = PromptMark(zone=updated_zone)
+                            replaced_queued = True
+                            break
+                    if not replaced_queued:
+                        self._emit_event(PromptMark(zone=updated_zone))
+                    elif self._on_event is not None:
+                        self._on_event(PromptMark(zone=updated_zone))
+                    self._aux_revision += 1
+                if (
+                    kind == PromptKind.PROMPT_START
+                    and not is_continuation
+                    and self._status_store.on_prompt_start()
+                ):
+                    self._aux_revision += 1
+                    self._emit_event(
+                        ProgramStatusChanged(status=self._status_store.most_urgent),
+                    )
+                return
+            zone = PromptZone(
+                kind=kind,
+                abs_row=abs_r,
+                col=cur_c,
+                exit_code=exit_code,
+            )
+            self._prompt_zones.append(zone)
+            self._last_prompt_zone = zone
+            self._last_prompt_osc_code = osc_code
+            self._aux_revision += 1
+            self._step_event |= StopOn.PROMPT_MARK
+            self._emit_event(PromptMark(zone=zone))
+        if (
+            kind == PromptKind.PROMPT_START
+            and not is_continuation
+            and self._status_store.on_prompt_start()
+        ):
+            self._aux_revision += 1
+            self._emit_event(
+                ProgramStatusChanged(status=self._status_store.most_urgent),
+            )
+
     def _handle_osc(self, code: int, data: bytes, terminator: bytes) -> None:
         self._last_printed = ""
-        scr = self._screens.active
         out_term = b"\x07" if terminator == b"\x07" else b"\x1b\\"
 
-        if code in (0, 2):
+        if code == 0:
             self._before_mutate()
             text = data.decode("utf-8", errors="replace")
             self._title = text
-            self._emit_event(TitleChanged(title=text))
+            self._icon_title = text
+            self._emit_event(TitleChanged(title=text, target=TitleTarget.BOTH))
         elif code == 1:
-            return
+            self._before_mutate()
+            text = data.decode("utf-8", errors="replace")
+            self._icon_title = text
+            self._aux_revision += 1
+            self._emit_event(TitleChanged(title=text, target=TitleTarget.ICON))
+        elif code == 2:
+            self._before_mutate()
+            text = data.decode("utf-8", errors="replace")
+            self._title = text
+            self._emit_event(TitleChanged(title=text, target=TitleTarget.WINDOW))
         elif code == 4:
             if not data:
                 return
@@ -4459,7 +4918,10 @@ class Terminal:
                     break
                 self._palette_overrides[pal_idx] = parsed_pal
         elif code == 7:
-            self._update_cwd(data.decode("utf-8", errors="replace"), from_osc7=True)
+            self._update_cwd(
+                data.decode("utf-8", errors="replace"),
+                source=CwdSource.OSC_7,
+            )
         elif code == 8:
             text = data.decode("utf-8", errors="replace")
             sep = text.find(";")
@@ -4496,7 +4958,7 @@ class Terminal:
                             ProgramStatusChanged(status=status, task_id="")
                         )
             elif len(parts) >= 2 and parts[0] == "9":
-                self._update_cwd(";".join(parts[1:]), from_osc7=False)
+                self._update_cwd(";".join(parts[1:]), source=CwdSource.OSC_9_9)
         elif code in (10, 11, 12):
             if not data:
                 return
@@ -4594,37 +5056,60 @@ class Terminal:
             parts = text.split(";")
             raw_kind = parts[0][:1] if parts and parts[0] else ""
             if raw_kind in ("A", "B", "C", "D"):
-                self._before_mutate()
                 kind = PromptKind(raw_kind)
                 exit_code: int | None = None
-                is_continuation = any(p.strip() == "k=s" for p in parts[1:])
+                is_continuation = any(
+                    p.strip() in ("k=c", "k=s", "k=r") for p in parts[1:]
+                )
                 if kind == PromptKind.COMMAND_FINISHED and len(parts) >= 2:
                     exit_code = _parse_ascii_int(
                         parts[1],
                         min_val=-2_147_483_648,
                         max_val=2_147_483_647,
                     )
-                if not self._screens.active_is_alt:
-                    abs_r = self._screens.primary.scrolled_total + scr._cur_row
-                    zone = PromptZone(
-                        kind=kind,
-                        abs_row=abs_r,
-                        col=scr._cur_col,
-                        exit_code=exit_code,
+                self._record_prompt_mark(
+                    kind,
+                    osc_code=133,
+                    exit_code=exit_code,
+                    is_continuation=is_continuation,
+                )
+        elif code == 633:
+            text = data.decode("utf-8", errors="replace")
+            subcmd, sep0, rest = text.partition(";")
+            if subcmd in ("A", "B", "C", "D"):
+                parts = text.split(";")
+                kind = PromptKind(subcmd)
+                exit_code_633: int | None = None
+                is_cont_633 = any(p.strip() in ("k=c", "k=s", "k=r") for p in parts[1:])
+                if kind == PromptKind.COMMAND_FINISHED and len(parts) >= 2:
+                    exit_code_633 = _parse_ascii_int(
+                        parts[1],
+                        min_val=-2_147_483_648,
+                        max_val=2_147_483_647,
                     )
-                    self._prompt_zones.append(zone)
-                    self._aux_revision += 1
-                    self._step_event |= StopOn.PROMPT_MARK
-                    self._emit_event(PromptMark(zone=zone))
-                if (
-                    kind == PromptKind.PROMPT_START
-                    and not is_continuation
-                    and self._status_store.on_prompt_start()
-                ):
-                    self._aux_revision += 1
-                    self._emit_event(
-                        ProgramStatusChanged(status=self._status_store.most_urgent),
-                    )
+                self._record_prompt_mark(
+                    kind,
+                    osc_code=633,
+                    exit_code=exit_code_633,
+                    is_continuation=is_cont_633,
+                )
+            elif subcmd == "E" and sep0:
+                cmd_raw, sep_n, nonce_raw = rest.partition(";")
+                command = _unescape_osc_633(cmd_raw)
+                nonce = _unescape_osc_633(nonce_raw) if sep_n and nonce_raw else None
+                self._emit_event(ShellCommandReported(command=command, nonce=nonce))
+            elif subcmd == "P" and sep0:
+                prop_field, _, _ = rest.partition(";")
+                prop_k_raw, sep_eq, prop_v_raw = prop_field.partition("=")
+                prop_k = _unescape_osc_633(prop_k_raw)
+                if sep_eq and prop_k:
+                    prop_v = _unescape_osc_633(prop_v_raw)
+                    if prop_k == "Cwd":
+                        self._update_cwd(prop_v, source=CwdSource.OSC_633_P)
+                    else:
+                        self._emit_event(
+                            ShellPropertyChanged(name=prop_k, value=prop_v)
+                        )
         elif code == 7501:
             if data == b"?":
                 cap = self._profile.identity.osc_7501_capabilities

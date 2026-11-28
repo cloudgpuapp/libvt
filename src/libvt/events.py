@@ -1,4 +1,4 @@
-"""Closed algebraic Event union and structured terminal notification records."""
+"""Open nominal ``Event`` hierarchy and structured terminal notification records."""
 
 from __future__ import annotations
 
@@ -13,8 +13,49 @@ if t.TYPE_CHECKING:
     from libvt.status import ProgramStatus
 
 
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class Event:
+    """Open nominal base class for structured terminal events.
+
+    Built-in and integration-defined event records inherit from :class:`Event`
+    with keyword-only fields so new attributes can be added with defaults
+    without breaking callers or ``match`` class patterns. Use
+    :type:`KnownEvent` when static exhaustiveness over built-in core events is
+    desired.
+
+    Examples
+    --------
+    >>> from dataclasses import dataclass
+    >>> from libvt.events import Bell, Event
+    >>> isinstance(Bell(), Event)
+    True
+    >>> @dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+    ... class CustomMuxEvent(Event):
+    ...     pane: str
+    >>> issubclass(CustomMuxEvent, Event)
+    True
+    """
+
+
+class TitleTarget(enum.StrEnum):
+    """Target surface updated by a :class:`TitleChanged` notification."""
+
+    WINDOW = "window"
+    ICON = "icon"
+    BOTH = "both"
+    TMUX_WINDOW_NAME = "tmux_window_name"
+
+
+class CwdSource(enum.StrEnum):
+    """Escape sequence family that reported a working-directory update."""
+
+    OSC_7 = "osc_7"
+    OSC_9_9 = "osc_9_9"
+    OSC_633_P = "osc_633_p"
+
+
 class PromptKind(enum.StrEnum):
-    """``OSC 133`` FinalTerm / semantic-shell prompt zone markers."""
+    """``OSC 133`` / ``OSC 633`` semantic-shell prompt zone markers."""
 
     PROMPT_START = "A"
     COMMAND_START = "B"
@@ -24,7 +65,7 @@ class PromptKind(enum.StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class PromptZone:
-    """Semantic shell prompt boundary emitted via ``OSC 133``.
+    """Semantic shell prompt boundary emitted via ``OSC 133`` or ``OSC 633``.
 
     Attributes
     ----------
@@ -130,55 +171,50 @@ class KittyCommand:
             )
 
 
-@dataclass(frozen=True, slots=True)
-class Bell:
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class Bell(Event):
     """Emitted when ``BEL`` (``0x07``) executes in ``GROUND``."""
 
 
-@dataclass(frozen=True, slots=True)
-class TitleChanged:
-    """Emitted when ``OSC 0`` or ``OSC 2`` updates the window title.
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class TitleChanged(Event):
+    r"""Emitted when ``OSC 0``/``1``/``2``, ``CSI 23 t``, or ``ESC k`` sets a title.
 
     Attributes
     ----------
     title : str
-        Updated window title.
+        Updated title or window-name string.
+    target : TitleTarget
+        Title surface updated (``BOTH`` for ``OSC 0``, ``ICON`` for ``OSC 1``,
+        ``WINDOW`` for ``OSC 2`` / ``CSI 23 t``, or ``TMUX_WINDOW_NAME`` for
+        ``ESC k ... ST``).
     """
 
     title: str
+    target: TitleTarget = TitleTarget.BOTH
 
 
-@dataclass(frozen=True, slots=True)
-class WindowRenamed:
-    r"""Emitted when ``ESC k <name> ESC \`` updates the ``tmux`` window name.
-
-    Attributes
-    ----------
-    name : str
-        Reported window name string.
-    """
-
-    name: str
-
-
-@dataclass(frozen=True, slots=True)
-class WorkingDirectoryChanged:
-    """Emitted when ``OSC 7`` or ``OSC 9;9`` updates the working directory.
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class WorkingDirectoryChanged(Event):
+    """Emitted when ``OSC 7``, ``OSC 9;9``, or ``OSC 633;P;Cwd=`` updates CWD.
 
     Attributes
     ----------
     uri : str
-        Reported ``file://`` URI or directory path.
+        Reported ``file://`` URI or raw directory string.
     path : str
         Decoded path component extracted from ``uri``.
+    source : CwdSource
+        Sequence family that reported the working directory.
     """
 
     uri: str
     path: str
+    source: CwdSource = CwdSource.OSC_7
 
 
-@dataclass(frozen=True, slots=True)
-class ClipboardWrite:
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class ClipboardWrite(Event):
     """Emitted when ``OSC 52`` writes base64-decoded text to a selection target.
 
     Attributes
@@ -193,9 +229,9 @@ class ClipboardWrite:
     text: str
 
 
-@dataclass(frozen=True, slots=True)
-class PromptMark:
-    """Emitted when ``OSC 133`` records a semantic prompt zone.
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class PromptMark(Event):
+    """Emitted when ``OSC 133`` or ``OSC 633`` records a semantic prompt zone.
 
     Attributes
     ----------
@@ -206,8 +242,70 @@ class PromptMark:
     zone: PromptZone
 
 
-@dataclass(frozen=True, slots=True)
-class ProgramStatusChanged:
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class ShellCommandReported(Event):
+    r"""Emitted when ``OSC 633 ; E`` reports an executed shell command line.
+
+    Attributes
+    ----------
+    command : str
+        Unescaped command string reported by shell integration.
+    nonce : str | None
+        Optional verification nonce following the command field, else ``None``.
+
+    References
+    ----------
+    - `VS Code Terminal Shell Integration (OSC 633;E)
+      <https://code.visualstudio.com/docs/terminal/shell-integration>`__
+    - `microsoft/vscode osc633Parser.ts (1.148.0)
+      <https://github.com/microsoft/vscode/blob/1.148.0/src/vs/platform/agentHost/node/osc633Parser.ts#L48-L52>`__
+
+    Examples
+    --------
+    >>> from libvt.terminal import Terminal
+    >>> term = Terminal(rows=2, cols=20, record_events=True)
+    >>> term.feed(b"\x1b]633;E;echo\\x20hi;nonce-1\x07")
+    >>> term.drain_events()
+    (ShellCommandReported(command='echo hi', nonce='nonce-1'),)
+    """
+
+    command: str
+    nonce: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class ShellPropertyChanged(Event):
+    r"""Emitted when ``OSC 633 ; P`` sets a non-``Cwd`` shell property.
+
+    Attributes
+    ----------
+    name : str
+        Property key before ``=``.
+    value : str
+        Unescaped property value after ``=``.
+
+    References
+    ----------
+    - `VS Code Terminal Shell Integration (OSC 633;P)
+      <https://code.visualstudio.com/docs/terminal/shell-integration>`__
+    - `microsoft/vscode shellIntegrationAddon.ts (1.148.0)
+      <https://github.com/microsoft/vscode/blob/1.148.0/src/vs/platform/terminal/common/xterm/shellIntegrationAddon.ts#L571-L582>`__
+
+    Examples
+    --------
+    >>> from libvt.terminal import Terminal
+    >>> term = Terminal(rows=2, cols=20, record_events=True)
+    >>> term.feed(b"\x1b]633;P;HasRichCommandDetection=True\x07")
+    >>> term.drain_events()
+    (ShellPropertyChanged(name='HasRichCommandDetection', value='True'),)
+    """
+
+    name: str
+    value: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class ProgramStatusChanged(Event):
     """Emitted when ``OSC 7501`` or ``OSC 9;4`` mutates task status.
 
     Attributes
@@ -222,8 +320,8 @@ class ProgramStatusChanged:
     task_id: str = ""
 
 
-@dataclass(frozen=True, slots=True)
-class RenderHoldChanged:
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class RenderHoldChanged(Event):
     """Emitted when DEC mode ``?2026`` synchronized output starts or ends.
 
     Attributes
@@ -242,8 +340,8 @@ class RenderHoldChanged:
     expired: bool = False
 
 
-@dataclass(frozen=True, slots=True)
-class ColorSchemeQueried:
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class ColorSchemeQueried(Event):
     """Emitted when ``CSI ? 996 n`` queries the host color scheme.
 
     Attributes
@@ -255,8 +353,8 @@ class ColorSchemeQueried:
     scheme: ColorScheme
 
 
-@dataclass(frozen=True, slots=True)
-class InBandResize:
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class InBandResize(Event):
     """Emitted when ``resize()`` queues a ``?2048`` in-band resize report.
 
     Attributes
@@ -271,8 +369,8 @@ class InBandResize:
     cols: int
 
 
-@dataclass(frozen=True, slots=True)
-class SixelGraphic:
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class SixelGraphic(Event):
     """Emitted when a ``DCS ... q`` SIXEL graphic sequence completes.
 
     Attributes
@@ -284,8 +382,8 @@ class SixelGraphic:
     data: SixelData
 
 
-@dataclass(frozen=True, slots=True)
-class KittyGraphic:
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class KittyGraphic(Event):
     """Emitted when an ``APC G`` Kitty graphics sequence completes.
 
     Attributes
@@ -297,8 +395,8 @@ class KittyGraphic:
     command: KittyCommand
 
 
-@dataclass(frozen=True, slots=True)
-class ScreenErased:
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class ScreenErased(Event):
     """Emitted when cells clear or scroll on the active screen.
 
     Attributes
@@ -316,8 +414,8 @@ class ScreenErased:
     active_is_alt: bool
 
 
-@dataclass(frozen=True, slots=True)
-class Passthrough:
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class Passthrough(Event):
     """Emitted when a ``DCS tmux; ESC ESC ... ST`` passthrough envelope arrives.
 
     Attributes
@@ -329,8 +427,8 @@ class Passthrough:
     data: bytes
 
 
-@dataclass(frozen=True, slots=True)
-class UnhandledSequence:
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class UnhandledSequence(Event):
     """Recorded when an unrecognized control sequence arrives and ``strict=False``.
 
     Attributes
@@ -345,13 +443,14 @@ class UnhandledSequence:
     summary: str
 
 
-type Event = (
+type KnownEvent = (
     Bell
     | TitleChanged
-    | WindowRenamed
     | WorkingDirectoryChanged
     | ClipboardWrite
     | PromptMark
+    | ShellCommandReported
+    | ShellPropertyChanged
     | ProgramStatusChanged
     | RenderHoldChanged
     | ColorSchemeQueried
@@ -367,22 +466,27 @@ __all__ = [
     "Bell",
     "ClipboardWrite",
     "ColorSchemeQueried",
+    "CwdSource",
     "EraseCause",
     "Event",
     "InBandResize",
     "KittyCommand",
     "KittyGraphic",
+    "KnownEvent",
     "Passthrough",
     "ProgramStatusChanged",
     "PromptKind",
+    "PromptMark",
     "PromptZone",
     "Rect",
     "RenderHoldChanged",
     "ScreenErased",
+    "ShellCommandReported",
+    "ShellPropertyChanged",
     "SixelData",
     "SixelGraphic",
     "TitleChanged",
+    "TitleTarget",
     "UnhandledSequence",
-    "WindowRenamed",
     "WorkingDirectoryChanged",
 ]

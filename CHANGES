@@ -8,6 +8,39 @@ _Notes on the upcoming release will go here._
 
 ### Breaking changes
 
+#### Open `Event` base class and consolidated `TitleChanged` (#38)
+
+{class}`~libvt.events.Event` is now an open keyword-only base class
+(`kw_only=True, match_args=False`) rather than a closed union alias,
+`WindowRenamed` folds into {class}`~libvt.events.TitleChanged` with
+{class}`~libvt.events.TitleTarget`
+({attr}`~libvt.events.TitleTarget.TMUX_WINDOW_NAME`), and
+{class}`~libvt.events.WorkingDirectoryChanged` adds a
+{attr}`~libvt.events.WorkingDirectoryChanged.source`
+({class}`~libvt.events.CwdSource`) discriminator. Import
+{type}`~libvt.events.KnownEvent` when static exhaustiveness over built-in core
+events is required:
+
+```python
+# Before
+from libvt.events import TitleChanged, WindowRenamed
+
+match ev:
+    case WindowRenamed(name):
+        ...
+    case TitleChanged(title):
+        ...
+
+# After
+from libvt.events import TitleChanged, TitleTarget
+
+match ev:
+    case TitleChanged(title=name, target=TitleTarget.TMUX_WINDOW_NAME):
+        ...
+    case TitleChanged(title=title):
+        ...
+```
+
 #### Capability-grouped `Profile` and `libvt.profiles` host presets (#37)
 
 {class}`~libvt.config.Profile` replaces its flat attributes with frozen,
@@ -37,6 +70,16 @@ prof = Profile(
 ```
 
 ### What's new
+
+#### `OSC 633` shell integration and dual `133`/`633` prompt deduplication (#38)
+
+{class}`~libvt.terminal.Terminal` normalizes VS Code `OSC 633` markers (`A`–`D`
+into {class}`~libvt.events.PromptZone` and {class}`~libvt.events.PromptMark`,
+deduplicating same-cell `OSC 133` + `OSC 633` emissions while backfilling exit
+codes; `633 ; E` into {class}`~libvt.events.ShellCommandReported`; and
+`633 ; P` into {class}`~libvt.events.WorkingDirectoryChanged` or
+{class}`~libvt.events.ShellPropertyChanged`). See
+{doc}`topics/protocols-and-input` for details.
 
 #### East Asian Ambiguous width and alternate-screen `RIS` axes (#37)
 

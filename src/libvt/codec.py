@@ -111,6 +111,7 @@ _OSC_NAMES: dict[int, str] = {
     111: "OSC 111 (reset bg color)",
     112: "OSC 112 (reset cursor color)",
     133: "OSC 133 (semantic prompt)",
+    633: "OSC 633 (shell integration)",
     777: "OSC 777 (notification)",
     3008: "OSC 3008 (context)",
     5522: "OSC 5522 (mime clipboard)",
