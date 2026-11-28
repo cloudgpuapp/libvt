@@ -1807,6 +1807,11 @@ class Terminal:
         self._host_bg_rgb: tuple[int, int, int] = profile.queries.bg_rgb
         self._host_cursor_rgb: tuple[int, int, int] = profile.queries.cursor_rgb
         self._host_palette: dict[int, tuple[int, int, int]] = {}
+        self._sixel_color_registers: int = min(
+            profile.queries.sixel_color_registers,
+            profile.queries.max_sixel_color_registers,
+        )
+        self._sixel_geometry_px: tuple[int, int] | None = None
         self._guest_fg_rgb: tuple[int, int, int] | None = None
         self._guest_bg_rgb: tuple[int, int, int] | None = None
         self._guest_cursor_rgb: tuple[int, int, int] | None = None
@@ -2949,6 +2954,11 @@ class Terminal:
             self._guest_cursor_rgb = None
             self._guest_palette.clear()
             self._saved_private_modes.clear()
+            self._sixel_color_registers = min(
+                self._profile.queries.sixel_color_registers,
+                self._profile.queries.max_sixel_color_registers,
+            )
+            self._sixel_geometry_px = None
             self._bump_appearance()
             self._title_stack.clear()
             self._icon_title_stack.clear()
@@ -4099,6 +4109,128 @@ class Terminal:
             )
         )
 
+    def _handle_xtsmgraphics(self, params: CsiParams) -> None:
+        r"""Handle ``XTSMGRAPHICS`` (``CSI ? Pi ; Pa ; Pv S``) register queries.
+
+        Supports color-register count (``Pi = 1``) and ``SIXEL`` pixel geometry
+        (``Pi = 2``) across read (``Pa = 1``), reset (``Pa = 2``), set
+        (``Pa = 3``), and read-maximum (``Pa = 4``), clamped by
+        :attr:`~libvt.config.Limits.max_image_dimension` and
+        :attr:`~libvt.config.QueryBehavior.max_sixel_color_registers`. Replies
+        ``CSI ? Pi ; 3 S`` when disabled or unsupported so ``SIXEL`` clients
+        never stall.
+
+        References
+        ----------
+        - `xterm Control Sequences — XTSMGRAPHICS (CSI ? Pi ; Pa ; Pv S)
+          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+        - `tmux/tmux input.c — input_csi_dispatch_sm_graphics (3.8)
+          <https://github.com/tmux/tmux/blob/3.8/input.c#L2103-L2120>`__
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(rows=10, cols=20)
+        >>> term.feed(b"\x1b[?1;1;0S\x1b[?2;1;0S")
+        >>> term.drain_replies()
+        b'\x1b[?1;0;256S\x1b[?2;0;160;160S'
+        """
+        q_cfg = self._profile.queries
+        if not q_cfg.xtsmgraphics_enabled:
+            return
+        pi = params.raw_or_default(0, 0)
+        pa = params.raw_or_default(1, 0)
+        if not self._policy.track_graphics or params.colon_mask != 0:
+            self._emit_reply(f"\x1b[?{pi};3S".encode("ascii"))
+            return
+        if pi not in (1, 2, 3):
+            self._emit_reply(f"\x1b[?{pi};1S".encode("ascii"))
+            return
+        if pa not in (1, 2, 3, 4):
+            self._emit_reply(f"\x1b[?{pi};2S".encode("ascii"))
+            return
+
+        if pi == 1:
+            max_regs = q_cfg.max_sixel_color_registers
+            def_regs = min(q_cfg.sixel_color_registers, max_regs)
+            if pa == 1:
+                self._emit_reply(
+                    f"\x1b[?1;0;{self._sixel_color_registers}S".encode("ascii"),
+                )
+            elif pa == 2:
+                if self._sixel_color_registers != def_regs:
+                    self._before_mutate()
+                    self._sixel_color_registers = def_regs
+                self._emit_reply(f"\x1b[?1;0;{def_regs}S".encode("ascii"))
+            elif (
+                pa == 3
+                and q_cfg.xtsmgraphics_set_enabled
+                and len(params.values) == 3
+                and ((params.omitted_mask >> 2) & 1) == 0
+                and params.values[2] >= 2
+            ):
+                clamped_regs = min(params.values[2], max_regs)
+                if self._sixel_color_registers != clamped_regs:
+                    self._before_mutate()
+                    self._sixel_color_registers = clamped_regs
+                self._emit_reply(f"\x1b[?1;0;{clamped_regs}S".encode("ascii"))
+            elif pa == 4:
+                self._emit_reply(f"\x1b[?1;0;{max_regs}S".encode("ascii"))
+            else:
+                self._emit_reply(b"\x1b[?1;3S")
+            return
+
+        if pi == 2 and q_cfg.xtsmgraphics_geometry_enabled:
+            cw = self._profile.screen.cell_width_px
+            ch = self._profile.screen.cell_height_px
+            max_dim = self._limits.max_image_dimension
+            if cw <= 0 or ch <= 0 or max_dim <= 0:
+                self._emit_reply(b"\x1b[?2;3S")
+                return
+            def_w = min(max_dim, self.cols * cw)
+            def_h = min(max_dim, self.rows * ch)
+            if pa == 1:
+                cur_w, cur_h = (
+                    self._sixel_geometry_px
+                    if self._sixel_geometry_px is not None
+                    else (def_w, def_h)
+                )
+                self._emit_reply(
+                    f"\x1b[?2;0;{min(max_dim, cur_w)};{min(max_dim, cur_h)}S".encode(
+                        "ascii",
+                    ),
+                )
+            elif pa == 2:
+                if self._sixel_geometry_px is not None:
+                    self._before_mutate()
+                    self._sixel_geometry_px = None
+                self._emit_reply(f"\x1b[?2;0;{def_w};{def_h}S".encode("ascii"))
+            elif (
+                pa == 3
+                and q_cfg.xtsmgraphics_set_enabled
+                and len(params.values) == 4
+                and (params.omitted_mask & 0b1100) == 0
+                and params.values[2] >= 1
+                and params.values[3] >= 1
+            ):
+                clamped_geo = (
+                    min(params.values[2], max_dim),
+                    min(params.values[3], max_dim),
+                )
+                if self._sixel_geometry_px != clamped_geo:
+                    self._before_mutate()
+                    self._sixel_geometry_px = clamped_geo
+                self._emit_reply(
+                    f"\x1b[?2;0;{clamped_geo[0]};{clamped_geo[1]}S".encode("ascii"),
+                )
+            elif pa == 4:
+                self._emit_reply(f"\x1b[?2;0;{max_dim};{max_dim}S".encode("ascii"))
+            else:
+                self._emit_reply(b"\x1b[?2;3S")
+            return
+
+        self._emit_reply(f"\x1b[?{pi};3S".encode("ascii"))
+
     def _xtsave_modes(self, params: CsiParams) -> None:
         r"""Save DEC private mode flags for ``XTSAVE`` (``CSI ? Pm s``).
 
@@ -4742,8 +4874,7 @@ class Terminal:
                         f"\x1b[>4;{scr._modify_other_keys}m".encode("ascii"),
                     )
             elif final == ord("S") and 1 <= len(params.values) <= 4:  # XTSMGRAPHICS
-                pi = params.raw_or_default(0, 0)
-                self._emit_reply(f"\x1b[?{pi};3S".encode("ascii"))
+                self._handle_xtsmgraphics(params)
             elif final == ord("s"):  # XTSAVE: CSI ? Pm s
                 self._xtsave_modes(params)
             elif final == ord("r"):  # XTRESTORE: CSI ? Pm r

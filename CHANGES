@@ -140,6 +140,22 @@ prof = Profile(
 
 ### What's new
 
+#### Stateful `XTSMGRAPHICS` color and geometry registers (#28)
+
+{class}`~libvt.terminal.Terminal` implements stateful `XTSMGRAPHICS`
+(`CSI ? Pi ; Pa ; Pv S`) `SIXEL` color-register (`Pi = 1`) and pixel-geometry
+(`Pi = 2`) read, reset, set, and maximum queries (`Pa = 1..4`) gated on
+{attr}`~libvt.config.Policy.track_graphics` and
+{class}`~libvt.config.QueryBehavior`
+({attr}`~libvt.config.QueryBehavior.xtsmgraphics_enabled`,
+{attr}`~libvt.config.QueryBehavior.xtsmgraphics_geometry_enabled`,
+{attr}`~libvt.config.QueryBehavior.xtsmgraphics_set_enabled`,
+{attr}`~libvt.config.QueryBehavior.sixel_color_registers`, and
+{attr}`~libvt.config.QueryBehavior.max_sixel_color_registers`), with host
+presets in {mod}`libvt.profiles` and
+{func}`~libvt.contrib.tmux.profile.tmux_profile` configured to match upstream
+terminal behavior.
+
 #### Kitty alternate keys and associated text (#30)
 
 {class}`~libvt.input.KeyEvent` adds optional single-character

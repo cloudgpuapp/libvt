@@ -168,6 +168,9 @@ def _explain_csi(act: CsiDispatch) -> ExplainedSpan:
         mnem = "XTSAVE" if fin == "s" else "XTRESTORE"
         return ExplainedSpan("CSI", mnem, f"?{vals}{fin}")
 
+    if pfx == "?" and not inter and fin == "S":
+        return ExplainedSpan("CSI", "XTSMGRAPHICS", f"?{vals}S")
+
     mnem = _CSI_NAMES.get(fin, f"CSI {fin}")
     return ExplainedSpan("CSI", mnem, f"{pfx}{vals}{inter}{fin}")
 
