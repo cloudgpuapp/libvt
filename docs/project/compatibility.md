@@ -3,9 +3,9 @@
 ## Python
 
 - **Minimum**: Python 3.12
-- **Tested**: Python 3.12, 3.13, 3.14, 3.15
+- **Tested**: CPython 3.12, 3.13, 3.14, 3.15; PyPy 3.12
 - **Maximum**: Python < 4.0
-- **Runtimes**: CPython and PyPy
+- **Runtimes**: CPython and PyPy 3.12+
 
 ## Platforms
 

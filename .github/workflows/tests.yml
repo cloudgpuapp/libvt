@@ -80,9 +80,34 @@ jobs:
       - name: Tests (portable core + stream)
         run: uv run pytest -m ""
 
+  test-pypy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    env:
+      UV_PYTHON: pypy@3.12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          version-file: .tool-versions
+          enable-cache: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "pypy-3.12"
+      - name: Install testing dependencies
+        run: uv sync --group testing
+      - name: Verify PyPy 3.12 interpreter
+        run: uv run python -c "import sys; assert sys.implementation.name == 'pypy' and sys.version_info[:2] == (3, 12), sys.version"
+      - name: Tests (PyPy 3.12 + OSError / array('Q') parity)
+        run: uv run pytest -m ""
+      - name: JIT throughput smoke (bench_vt.py)
+        run: uv run python scripts/bench_vt.py --warmup 25 --runs 10
+
   release:
     runs-on: ubuntu-latest
-    needs: [test, test-macos, test-windows]
+    needs: [test, test-macos, test-windows, test-pypy]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags')
     timeout-minutes: 10
     permissions:
