@@ -64,7 +64,7 @@ class RisAltScreenBehavior(enum.StrEnum):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Identity:
-    """Device identification strings and ``OSC 7501`` capability advertisement.
+    r"""Device identification strings and ``OSC 7501`` capability advertisement.
 
     Attributes
     ----------
@@ -80,6 +80,19 @@ class Identity:
         Payload body returned for ``OSC 7501 ; ?`` queries when enabled
         (``""`` when unsupported, ``"?"`` for ``tmux``, or full capability
         list on :data:`DEFAULT_PROFILE`).
+
+    References
+    ----------
+    - `ghostty-org/ghostty src/terminal/device_attributes.zig (v1.4.0)
+      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/device_attributes.zig#L37-L68>`__
+    - `tmux/tmux input.c (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/input.c#L1582-L1609>`__
+
+    Examples
+    --------
+    >>> from libvt.config import Identity
+    >>> Identity(name="custom", xtversion="custom 1.0").xtversion
+    'custom 1.0'
     """
 
     name: str = "libvt"
@@ -251,7 +264,7 @@ class UnicodeBehavior:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Profile:
-    """Peer-neutral terminal capability profile composed of domain groups.
+    r"""Peer-neutral terminal capability profile composed of domain groups.
 
     Attributes
     ----------
@@ -265,6 +278,22 @@ class Profile:
         Keyboard protocol state switches (Kitty ``CSI u`` and ``XTMODKEYS``).
     unicode : UnicodeBehavior
         East Asian Ambiguous cell width and variation-selector rules.
+
+    References
+    ----------
+    - `ghostty-org/ghostty src/terminal/device_attributes.zig (v1.4.0)
+      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/device_attributes.zig#L37-L68>`__
+    - `tmux/tmux screen-write.c (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/screen-write.c#L423-L437>`__
+    - `Unicode Standard Annex #11 — East Asian Width
+      <https://www.unicode.org/reports/tr11/>`__
+
+    Examples
+    --------
+    >>> from libvt.config import Profile, ScreenBehavior
+    >>> prof = Profile(screen=ScreenBehavior(cell_width_px=10, cell_height_px=20))
+    >>> (prof.screen.cell_width_px, prof.screen.cell_height_px)
+    (10, 20)
     """
 
     identity: Identity = Identity()

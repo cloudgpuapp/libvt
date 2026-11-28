@@ -1,4 +1,37 @@
-"""Host terminal emulator :class:`~libvt.config.Profile` presets."""
+r"""Host terminal emulator :class:`~libvt.config.Profile` presets.
+
+Provides frozen capability presets modeled on ``Ghostty``, ``Kitty``,
+``xterm``, and the Linux virtual console.
+
+References
+----------
+- `ghostty-org/ghostty src/terminal/device_attributes.zig (v1.4.0)
+  <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/device_attributes.zig#L37-L68>`__
+- `Kitty Keyboard Protocol Specification
+  <https://sw.kovidgoyal.net/kitty/keyboard-protocol/>`__
+- `xterm Control Sequences
+  <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+- `Linux console_codes(4) Manual Page
+  <https://man7.org/linux/man-pages/man4/console_codes.4.html>`__
+
+Examples
+--------
+>>> from libvt.profiles import (
+...     GHOSTTY_PROFILE,
+...     KITTY_PROFILE,
+...     LINUX_CONSOLE_PROFILE,
+...     XTERM_PROFILE,
+... )
+>>> from libvt.terminal import Terminal
+>>> term = Terminal(rows=2, cols=10, profile=XTERM_PROFILE)
+>>> term.feed(b"\x1b[>q")
+>>> term.drain_replies()
+b'\x1bP>|XTerm(388)\x1b\\'
+>>> (GHOSTTY_PROFILE.identity.name, KITTY_PROFILE.identity.name)
+('ghostty', 'kitty')
+>>> LINUX_CONSOLE_PROFILE.screen.default_g1_charset
+'0'
+"""
 
 from __future__ import annotations
 

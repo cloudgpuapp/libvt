@@ -230,7 +230,36 @@ def init_cluster_state(cp: int, *, mode_2027: bool = True) -> int:
 
 
 def char_width(ch: str, *, ambiguous_width: int = 1) -> int:
-    """Return terminal column width (``0``, ``1``, or ``2``) for *ch*."""
+    """Return terminal column width (``0``, ``1``, or ``2``) for *ch*.
+
+    Parameters
+    ----------
+    ch : str
+        Single Unicode character to measure.
+    ambiguous_width : int
+        Cell width assigned to ``East_Asian_Width=A`` Ambiguous characters
+        excluding ``U+FFFD`` (``1`` Western default, ``2`` CJK legacy).
+
+    Returns
+    -------
+    int
+        Column width in ``(0, 1, 2)``.
+
+    References
+    ----------
+    - `Unicode Standard Annex #11 — East Asian Width
+      <https://www.unicode.org/reports/tr11/>`__
+    - `tmux/tmux utf8.c (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/utf8.c#L558-L590>`__
+
+    Examples
+    --------
+    >>> from libvt._ucd import char_width
+    >>> char_width("a"), char_width("日")
+    (1, 2)
+    >>> char_width("Ω", ambiguous_width=1), char_width("Ω", ambiguous_width=2)
+    (1, 2)
+    """
     cp = ord(ch)
     if 0x20 <= cp <= 0x7E:
         return 1
@@ -414,7 +443,43 @@ def display_width(
     mode_2027: bool = True,
     profile: Profile | None = None,
 ) -> int:
-    """Return rendered terminal column width of *text*."""
+    """Return rendered terminal column width of *text*.
+
+    Parameters
+    ----------
+    text : str
+        Unicode string to measure across extended grapheme clusters.
+    mode_2027 : bool
+        When ``True`` (default), apply DEC ``?2027`` UAX #29 clustering and
+        emoji variation-selector width overrides.
+    profile : Profile | None
+        Optional :class:`~libvt.config.Profile` supplying
+        :attr:`~libvt.config.Profile.unicode` width settings.
+
+    Returns
+    -------
+    int
+        Total occupied terminal columns.
+
+    References
+    ----------
+    - `Unicode Standard Annex #11 — East Asian Width
+      <https://www.unicode.org/reports/tr11/>`__
+    - `Unicode Standard Annex #29 — Text Segmentation
+      <https://www.unicode.org/reports/tr29/>`__
+    - `ghostty-org/ghostty src/terminal/modes.zig (v1.4.0)
+      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L403>`__
+
+    Examples
+    --------
+    >>> from libvt._ucd import display_width
+    >>> from libvt.config import Profile, UnicodeBehavior
+    >>> display_width("日本")
+    4
+    >>> cjk = Profile(unicode=UnicodeBehavior(ambiguous_width=2))
+    >>> display_width("αβ", profile=cjk)
+    4
+    """
     if text.isascii():
         return sum(1 for ch in text if " " <= ch <= "~")
     ambig_w = profile.unicode.ambiguous_width if profile is not None else 1
