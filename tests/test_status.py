@@ -472,3 +472,91 @@ def test_passive_observer_policy_clipboard_read_event_and_ground_state() -> None
     strict_t = libvt.Terminal(rows=2, cols=10, policy=Policy(strict=True))
     strict_t.feed(b"\x1b[1;1;1;1;2;2*y")
     assert strict_t.drain_replies() == b""
+
+
+def test_osc_9_osc_99_and_osc_777_notifications() -> None:
+    """``OSC 9``, Kitty ``OSC 99``, and ``OSC 777`` emit bounded ``Notification``."""
+    from libvt.events import (
+        KnownEvent,
+        Notification,
+        NotificationSource,
+        NotificationUrgency,
+    )
+    from libvt.terminal import _KNOWN_EVENT_TYPES
+
+    assert frozenset(t.get_args(KnownEvent.__value__)) == _KNOWN_EVENT_TYPES
+
+    term = libvt.Terminal(
+        rows=2,
+        cols=20,
+        policy=Policy(strict=True, allow_notification_queries=True),
+        limits=Limits(max_pending_notifications=2, max_notification_bytes=64),
+        record_events=True,
+    )
+    term.feed(b"\x1b]9;Build \xe2\x80\xaesucceeded\x07")
+    term.feed(
+        b"\x1b]9;4;1;50\x07\x1b]9;9;/tmp\x07"
+        b"\x1b]9;1;100\x07\x1b]9;5\x07\x1b]9;10;1\x07"
+        b"\x1b]9;5;warnings\x07\x1b]9;10;abc\x07\x1b]9;4;foo\x07"
+    )
+    term.feed(b"\x1b]777;notify;CI;step 1; step 2\x1b\\")
+    # Split multi-byte UTF-8 across two unpadded e=1 chunks + d=1:p=icon:
+    jp_bytes = "日本".encode()
+    c1_b64 = base64.b64encode(jp_bytes[:4]).decode("ascii").rstrip("=")
+    c2_b64 = base64.b64encode(jp_bytes[4:]).decode("ascii").rstrip("=")
+    term.feed(f"\x1b]99;i=job-1:d=0:e=1:p=title:u=2;{c1_b64}\x1b\\".encode("ascii"))
+    term.feed(f"\x1b]99;i=job-1:d=0:e=1:p=title;{c2_b64}\x1b\\".encode("ascii"))
+    term.feed(b"\x1b]99;i=job-1:d=0:p=body;v1.0 live\x1b\\")
+    term.feed(b"\x1b]99;i=job-1:d=1:p=icon;ignored-icon\x1b\\")
+    # Anonymous (omitted i=) d=0 -> d=1 reassembly:
+    term.feed(b"\x1b]99;d=0;AnonTitle\x1b\\\x1b]99;d=1:p=body;AnonBody\x1b\\")
+    # Capability query echoes BEL vs ST:
+    term.feed(b"\x1b]99;i=q1:p=?;?\x07\x1b]99;i=q2:p=?;?\x1b\\")
+
+    evs = [e for e in term.drain_events() if isinstance(e, Notification)]
+    assert evs == [
+        Notification(source=NotificationSource.OSC_9, body="Build \\u202esucceeded"),
+        Notification(source=NotificationSource.OSC_9, body="5;warnings"),
+        Notification(source=NotificationSource.OSC_9, body="10;abc"),
+        Notification(source=NotificationSource.OSC_9, body="4;foo"),
+        Notification(
+            source=NotificationSource.OSC_777, title="CI", body="step 1; step 2"
+        ),
+        Notification(
+            source=NotificationSource.OSC_99,
+            notification_id="job-1",
+            title="日本",
+            body="v1.0 live",
+            urgency=NotificationUrgency.HIGH,
+        ),
+        Notification(
+            source=NotificationSource.OSC_99,
+            title="AnonTitle",
+            body="AnonBody",
+        ),
+    ]
+    assert term.cwd == "/tmp"
+    assert term.program_status is not None
+    replies = term.drain_replies()
+    assert replies.startswith(b"\x1b]99;i=q1:p=?;")
+    assert b"\x07\x1b]99;i=q2:p=?;" in replies and replies.endswith(b"\x1b\\")
+
+    # RIS clears pending chunks; C0 escapes stay within max_notification_bytes:
+    cap_t = libvt.Terminal(
+        limits=Limits(max_pending_notifications=1, max_notification_bytes=10),
+        record_events=True,
+    )
+    cap_t.feed(
+        b"\x1b]99;i=stale:d=0;Stale\x1b\\\x1bc\x1b]99;i=stale:d=1:p=body;Fresh\x1b\\"
+    )
+    cap_t.feed(b"\x1b]9;" + (b"\x01" * 10) + b"\x07")
+    cap_evs = [e for e in cap_t.drain_events() if isinstance(e, Notification)]
+    assert (cap_evs[0].title, cap_evs[0].body) == ("", "Fresh")
+    assert len(cap_evs[1].body.encode("utf-8")) <= 10
+
+    muted = libvt.Terminal(
+        policy=Policy(allow_notifications=False),
+        record_events=True,
+    )
+    muted.feed(b"\x1b]9;hi\x07\x1b]777;notify;t;b\x07\x1b]99;;hi\x1b\\")
+    assert muted.drain_events() == ()

@@ -72,7 +72,8 @@ to {meth}`~libvt.terminal.Terminal.drain_replies` according to active
 {class}`~libvt.config.Profile` and {class}`~libvt.config.Policy` settings (or
 stay silent when {attr}`~libvt.config.Policy.emit_replies` is `False` on passive
 observer streams). Notifications (`OSC 0`/`1`/`2` and `ESC k` title,
-`OSC 7` / `9;9` / `633;P` working directory, `OSC 52`
+`OSC 7` / `9;9` / `633;P` working directory, `OSC 9` / Kitty `OSC 99` /
+`OSC 777;notify` desktop {class}`~libvt.events.Notification` events, `OSC 52`
 {class}`~libvt.events.ClipboardWrite` events and
 {class}`~libvt.events.ClipboardReadRequested` queries under
 {attr}`~libvt.config.ClipboardReadPolicy.EMIT_EVENT` answered via
@@ -83,10 +84,10 @@ observer streams). Notifications (`OSC 0`/`1`/`2` and `ESC k` title,
 to {attr}`Cell.hyperlink <libvt.screen.Cell.hyperlink>`:
 
 ```python
->>> term = libvt.Terminal(rows=4, cols=20)
->>> term.feed(b"\x1b[?1;1;0S")
->>> term.drain_replies()
-b'\x1b[?1;0;256S'
+>>> term = libvt.Terminal(rows=4, cols=20, record_events=True)
+>>> term.feed(b"\x1b[?1;1;0S\x1b]99;i=build:u=2:p=title;CI\x1b\\")
+>>> term.drain_replies(), term.drain_events()[0].title
+(b'\x1b[?1;0;256S', 'CI')
 ```
 
 ## Keyboard, mouse, and focus encoding

@@ -945,14 +945,23 @@ def test_osc_palette_dynamic_colors_decrqm_xtsmgraphics_and_notifications() -> N
     term.resize(rows=10, cols=40)
     assert term.drain_replies() == b"\x1b[48;10;40;160;320t"
 
-    # OSC 9 (text), OSC 99, and OSC 777 consume silently under Policy(strict=True).
+    # OSC 9 (text), OSC 99, and OSC 777 emit Notification under Policy(strict=True).
+    from libvt.events import Notification, NotificationSource
+
     term.drain_events()
     term.feed(
         b"\x1b]9;Desktop alert\x07"
         b"\x1b]99;i=1:d=0;Hello\x1b\\"
         b"\x1b]777;notify;Build;Done\x07"
     )
-    assert term.drain_events() == ()
+    assert term.drain_events() == (
+        Notification(source=NotificationSource.OSC_9, body="Desktop alert"),
+        Notification(
+            source=NotificationSource.OSC_777,
+            title="Build",
+            body="Done",
+        ),
+    )
 
 
 def test_profile_capability_groups_hashable_queries_and_ris_alt_screen() -> None:

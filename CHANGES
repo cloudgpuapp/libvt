@@ -140,6 +140,20 @@ prof = Profile(
 
 ### What's new
 
+#### Desktop notifications for `OSC 9`, Kitty `OSC 99`, and `OSC 777` (#31)
+
+{class}`~libvt.terminal.Terminal` parses iTerm2 `OSC 9` (filtering ConEmu
+`9;1`–`9;12` subcommands), chunked Kitty `OSC 99` (`d=0`/`d=1`, `e=0`/`e=1`
+Base64, `p=title`/`p=body`/`p=?`, `u=0..2`), and rxvt `OSC 777 ; notify`
+sequences into sanitized {class}`~libvt.events.Notification` events
+({class}`~libvt.events.NotificationSource`,
+{class}`~libvt.events.NotificationUrgency`, included in
+{type}`~libvt.events.KnownEvent`), gated on
+{attr}`~libvt.config.Policy.allow_notifications`,
+{attr}`~libvt.config.Policy.allow_notification_queries`,
+{attr}`~libvt.config.Limits.max_pending_notifications`, and
+{attr}`~libvt.config.Limits.max_notification_bytes`.
+
 #### Stateful `XTSMGRAPHICS` color and geometry registers (#28)
 
 {class}`~libvt.terminal.Terminal` implements stateful `XTSMGRAPHICS`

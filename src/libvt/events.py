@@ -465,6 +465,89 @@ class Passthrough(Event):
     data: bytes
 
 
+class NotificationSource(enum.StrEnum):
+    """Protocol origin of a :class:`Notification` event.
+
+    References
+    ----------
+    - `Kitty Desktop Notification Protocol (OSC 99)
+      <https://sw.kovidgoyal.net/kitty/desktop-notifications/>`__
+
+    Examples
+    --------
+    >>> from libvt.events import NotificationSource
+    >>> NotificationSource.OSC_99.value
+    'osc_99'
+    """
+
+    OSC_9 = "osc_9"
+    OSC_99 = "osc_99"
+    OSC_777 = "osc_777"
+
+
+class NotificationUrgency(enum.StrEnum):
+    """Desktop notification urgency level (Kitty ``OSC 99`` ``u=0/1/2``).
+
+    References
+    ----------
+    - `Kitty Desktop Notification Protocol (OSC 99) — Urgency
+      <https://sw.kovidgoyal.net/kitty/desktop-notifications/#urgency>`__
+
+    Examples
+    --------
+    >>> from libvt.events import NotificationUrgency
+    >>> NotificationUrgency.HIGH.value
+    'high'
+    """
+
+    LOW = "low"
+    NORMAL = "normal"
+    HIGH = "high"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class Notification(Event):
+    r"""Emitted when ``OSC 9``, Kitty ``OSC 99``, or ``OSC 777`` notifies.
+
+    Attributes
+    ----------
+    source : NotificationSource
+        Originating escape protocol (``OSC_9``, ``OSC_99``, or ``OSC_777``).
+    title : str
+        Sanitized notification title (``""`` for ``OSC 9`` body-only messages).
+    body : str
+        Sanitized notification body text.
+    notification_id : str
+        Optional notification identifier from Kitty ``OSC 99`` ``i=`` metadata.
+    urgency : NotificationUrgency
+        Urgency level (``LOW``, ``NORMAL``, or ``HIGH``; defaults to ``NORMAL``).
+
+    References
+    ----------
+    - `Kitty Desktop Notification Protocol (OSC 99)
+      <https://sw.kovidgoyal.net/kitty/desktop-notifications/>`__
+    - `ghostty-org/ghostty kitty_desktop_notification.zig (v1.4.0)
+      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/osc/parsers/kitty_desktop_notification.zig#L101-L218>`__
+    - `ghostty-org/ghostty rxvt_extension.zig (v1.4.0)
+      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/osc/parsers/rxvt_extension.zig#L8-L45>`__
+
+    Examples
+    --------
+    >>> from libvt.terminal import Terminal
+    >>> term = Terminal(record_events=True)
+    >>> term.feed(b"\x1b]777;notify;Build;All green\x07")
+    >>> ev = term.drain_events()[0]
+    >>> (ev.source.value, ev.title, ev.body)
+    ('osc_777', 'Build', 'All green')
+    """
+
+    source: NotificationSource
+    title: str = ""
+    body: str = ""
+    notification_id: str = ""
+    urgency: NotificationUrgency = NotificationUrgency.NORMAL
+
+
 @dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
 class UnhandledSequence(Event):
     """Recorded when an unrecognized control sequence arrives and ``strict=False``.
@@ -498,6 +581,7 @@ type KnownEvent = (
     | KittyGraphic
     | ScreenErased
     | Passthrough
+    | Notification
     | UnhandledSequence
 )
 
@@ -513,6 +597,9 @@ __all__ = [
     "KittyCommand",
     "KittyGraphic",
     "KnownEvent",
+    "Notification",
+    "NotificationSource",
+    "NotificationUrgency",
     "Passthrough",
     "ProgramStatusChanged",
     "PromptKind",
