@@ -27,7 +27,13 @@ from libvt.config import (
     Profile,
 )
 from libvt.exc import TerminalTimeoutError
-from libvt.input import InputEvent, KeyEvent, PasteEvent
+from libvt.input import (
+    InputEvent,
+    KeyEvent,
+    MouseEvent,
+    MouseTracker,
+    PasteEvent,
+)
 from libvt.parser import _parse_ascii_uint
 from libvt.terminal import FlightRecorder, Snapshot, Terminal
 
@@ -156,7 +162,66 @@ class ReplyWriter(t.Protocol):
         """Wait until writer close completes."""
 
 
-_PEER_EOF_ERRNOS = (errno.EIO, errno.EPIPE, errno.ENXIO)
+@t.runtime_checkable
+class AsyncSession(t.Protocol):
+    """Bidirectional interactive terminal session shared by streams and PTYs.
+
+    Satisfied by both :class:`AsyncTerminalStream` (cross-platform pipes,
+    sockets, and SSH channels) and :class:`PtySession` (POSIX pseudo-terminals).
+
+    Examples
+    --------
+    >>> import asyncio
+    >>> from libvt.aio import AsyncSession, AsyncTerminalStream
+    >>> async def _check() -> bool:
+    ...     return isinstance(AsyncTerminalStream(asyncio.StreamReader()), AsyncSession)
+    >>> asyncio.run(_check())
+    True
+    """
+
+    @property
+    def terminal(self) -> Terminal:
+        """Return attached :class:`~libvt.terminal.Terminal`."""
+
+    @property
+    def eof(self) -> bool:
+        """Return ``True`` once inbound terminal output reaches end-of-stream."""
+
+    def send(self, data: collections.abc.Buffer | str, /) -> None:
+        """Enqueue raw *data* bytes (or UTF-8 string) for outbound delivery."""
+
+    def send_event(self, event: InputEvent, /) -> None:
+        """Encode *event* against active modes and enqueue outbound bytes."""
+
+    def send_key(self, chord: str, /) -> None:
+        """Parse *chord* (e.g. ``"ctrl+c"``) and enqueue outbound bytes."""
+
+    def paste(self, text: str, /, *, sanitize: bool = False) -> None:
+        """Encode *text* as an atomic :class:`~libvt.input.PasteEvent` frame."""
+
+    async def drain(self) -> None:
+        """Pause while outbound buffered bytes exceed ``write_high_water``."""
+
+    async def wait_for(
+        self,
+        predicate: collections.abc.Callable[[Snapshot], bool] | str,
+        *,
+        timeout: float = 2.0,
+        attach_note: bool = True,
+    ) -> Snapshot:
+        """Wait until *predicate* matches a committed ``Snapshot``."""
+
+    async def aclose(self) -> object:
+        """Close the session and expire any active ``?2026`` hold."""
+
+
+_PEER_EOF_ERRNOS = (
+    errno.EIO,
+    errno.EPIPE,
+    errno.ENXIO,
+    errno.ECONNRESET,
+    errno.ECONNABORTED,
+)
 _COALESCE_SLAB = 16_384
 
 
@@ -194,6 +259,35 @@ def _resolve_write_limits(
     write_high_water: int | None,
     max_write_buffer: int,
 ) -> tuple[int, int]:
+    """Validate and resolve ``(write_high_water, max_write_buffer)`` byte caps.
+
+    Parameters
+    ----------
+    write_high_water : int | None
+        Optional outbound high-water mark in bytes; ``None`` selects
+        ``min(65_536, max_write_buffer)``.
+    max_write_buffer : int
+        Hard cap in bytes above which outbound writes raise :exc:`BufferError`.
+
+    Returns
+    -------
+    tuple[int, int]
+        Validated ``(effective_high_water, max_write_buffer)`` pair.
+
+    Raises
+    ------
+    ValueError
+        If either bound is ``bool``, negative, or ``max_write_buffer`` is less
+        than ``write_high_water`` or ``1``.
+
+    Examples
+    --------
+    >>> from libvt.aio import _resolve_write_limits
+    >>> _resolve_write_limits(None, 4096)
+    (4096, 4096)
+    >>> _resolve_write_limits(1024, 8192)
+    (1024, 8192)
+    """
     if (
         isinstance(max_write_buffer, bool)
         or not isinstance(max_write_buffer, int)
@@ -222,13 +316,14 @@ def _resolve_write_limits(
 
 
 class AsyncTerminalStream:
-    """Feed an ``asyncio`` stream reader into :class:`~libvt.terminal.Terminal`.
+    """Bidirectional ``asyncio`` stream adapter over :class:`~libvt.terminal.Terminal`.
 
     Coalesces frame wakeups across DEC mode ``?2026`` synchronized-output
     batches (bounded by *sync_timeout* using generation-safe expiry), expires
-    any active ``?2026`` hold on ``EOF`` and :meth:`aclose`, and automatically
-    flushes :meth:`~libvt.terminal.Terminal.drain_replies` when a
-    ``StreamWriter`` is attached.
+    any active ``?2026`` hold on ``EOF`` and :meth:`aclose`, and queues outbound
+    :meth:`send`, :meth:`send_event`, :meth:`send_key`, :meth:`paste`, and
+    automatic query replies onto a non-blocking single-FIFO writer queue so
+    inbound reads never block on outbound backpressure.
     """
 
     def __init__(
@@ -241,6 +336,8 @@ class AsyncTerminalStream:
         cols: int = 80,
         chunk_size: int = 4_096,
         sync_timeout: float = 1.0,
+        write_high_water: int | None = None,
+        max_write_buffer: int = 16_777_216,
     ) -> None:
         if (
             isinstance(chunk_size, bool)
@@ -252,6 +349,7 @@ class AsyncTerminalStream:
         if terminal is None:
             _validate_pty_dims(rows, cols)
         _validate_nonneg_seconds(sync_timeout, "sync_timeout")
+        eff_hw, eff_max = _resolve_write_limits(write_high_water, max_write_buffer)
         self.reader = reader
         self.writer = writer
         self.terminal = (
@@ -261,7 +359,18 @@ class AsyncTerminalStream:
         )
         self.chunk_size = chunk_size
         self.sync_timeout = sync_timeout
+        self.write_high_water = eff_hw
+        self.max_write_buffer = eff_max
+        self._mouse_tracker = MouseTracker()
         self._frame_event = asyncio.Event()
+        self._drain_event = asyncio.Event()
+        self._drain_event.set()
+        self._write_wakeup = asyncio.Event()
+        self._write_queue: collections.deque[bytes | None] = collections.deque()
+        self._write_buffered_bytes: int = 0
+        self._writer_draining = False
+        self._write_eof_queued = False
+        self._write_error: OSError | None = None
         self._eof = False
         self._closed = False
         self._sync_started_at: float | None = None
@@ -270,6 +379,7 @@ class AsyncTerminalStream:
         self._sync_timer_gen: int | None = None
         self._last_committed_gen: int = self.terminal.committed_generation
         self._task: asyncio.Task[None] | None = None
+        self._writer_task: asyncio.Task[None] | None = None
         if self.terminal._on_reply_queued is None:
             self.terminal._on_reply_queued = self._flush_terminal_replies
 
@@ -303,13 +413,517 @@ class AsyncTerminalStream:
             return
         replies = self.terminal.drain_replies()
         if replies:
-            with contextlib.suppress(OSError, RuntimeError):
-                self.writer.write(replies)
+            self._enqueue_stream_write(replies, is_reply=True)
 
     @property
     def eof(self) -> bool:
         """Return ``True`` once ``reader`` reaches end-of-stream."""
         return self._eof
+
+    @property
+    def write_buffer_size(self) -> int:
+        """Return number of outbound bytes currently buffered for ``writer``.
+
+        Examples
+        --------
+        >>> import asyncio
+        >>> from libvt.aio import AsyncTerminalStream
+        >>> async def _check() -> int:
+        ...     return AsyncTerminalStream(asyncio.StreamReader()).write_buffer_size
+        >>> asyncio.run(_check())
+        0
+        """
+        return self._write_buffered_bytes
+
+    def _ensure_writer_task(self) -> None:
+        """Spawn the background ``_writer_loop`` task when a loop is running.
+
+        Safe to call synchronously outside an event loop; when no loop is
+        running yet, the task is started lazily on the next :meth:`drain` or
+        running-loop write.
+
+        Examples
+        --------
+        >>> import asyncio
+        >>> from libvt.aio import AsyncTerminalStream
+        >>> async def _check() -> bool:
+        ...     stream = AsyncTerminalStream(asyncio.StreamReader())
+        ...     stream._ensure_writer_task()
+        ...     return stream._writer_task is None
+        >>> asyncio.run(_check())
+        True
+        """
+        if self._closed or self.writer is None:
+            return
+        if self._writer_task is None or self._writer_task.done():
+            with contextlib.suppress(RuntimeError):
+                asyncio.get_running_loop()
+                self._writer_task = asyncio.create_task(self._writer_loop())
+
+    def _enqueue_stream_write(
+        self,
+        data: collections.abc.Buffer,
+        *,
+        is_reply: bool = False,
+    ) -> None:
+        """Queue outbound *data* onto the single-FIFO writer without awaiting.
+
+        Writes the first chunk synchronously to ``writer.write()`` when idle so
+        non-stalled writers observe bytes immediately, while queuing subsequent
+        frames in FIFO order until ``writer.drain()`` completes. Automatic
+        query replies (*is_reply* ``True``) drop silently if ``writer`` is
+        missing, closed, or full rather than aborting inbound parsing.
+
+        Parameters
+        ----------
+        data : collections.abc.Buffer
+            Outbound byte sequence.
+        is_reply : bool
+            ``True`` when *data* originates from automatic VT query replies.
+
+        Raises
+        ------
+        RuntimeError
+            If ``writer`` is ``None`` and *is_reply* is ``False``.
+        OSError
+            If the stream is closed or half-closed and *is_reply* is ``False``.
+        BufferError
+            If buffering *data* would exceed :attr:`max_write_buffer` and
+            *is_reply* is ``False``.
+
+        Examples
+        --------
+        >>> import asyncio
+        >>> from libvt.aio import AsyncTerminalStream
+        >>> class _BufWriter:
+        ...     def __init__(self) -> None:
+        ...         self.buf = bytearray()
+        ...     def write(self, data: bytes, /) -> None:
+        ...         self.buf.extend(data)
+        ...     async def drain(self) -> None:
+        ...         pass
+        ...     def close(self) -> None:
+        ...         pass
+        ...     async def wait_closed(self) -> None:
+        ...         pass
+        >>> async def _demo() -> tuple[bytes, int]:
+        ...     w = _BufWriter()
+        ...     async with AsyncTerminalStream(asyncio.StreamReader(), w) as s:
+        ...         s._enqueue_stream_write(b"ping")
+        ...         size = s.write_buffer_size
+        ...     return bytes(w.buf), size
+        >>> asyncio.run(_demo())
+        (b'ping', 4)
+        """
+        payload = bytes(data)
+        if not payload:
+            return
+        if self.writer is None:
+            if is_reply:
+                return
+            msg = "AsyncTerminalStream has no writer attached"
+            raise RuntimeError(msg)
+        if self._closed or self._write_eof_queued:
+            if is_reply:
+                return
+            raise OSError(errno.EBADF, "stream writer is closed")
+        if self._write_error is not None:
+            if is_reply:
+                return
+            raise self._write_error
+        if self._write_buffered_bytes + len(payload) > self.max_write_buffer:
+            if is_reply:
+                return
+            msg = (
+                f"stream write buffer exceeded {self.max_write_buffer} bytes; "
+                "await stream.drain()"
+            )
+            raise BufferError(msg)
+
+        if not self._write_queue and not self._writer_draining:
+            try:
+                self.writer.write(payload)
+            except (BrokenPipeError, ConnectionResetError, OSError) as exc:
+                self._write_error = exc
+                if not is_reply:
+                    raise
+                return
+            self._writer_draining = True
+            self._write_buffered_bytes = len(payload)
+        else:
+            self._write_queue.append(payload)
+            self._write_buffered_bytes += len(payload)
+
+        self._drain_event.clear()
+        self._write_wakeup.set()
+        self._ensure_writer_task()
+
+    async def _writer_loop(self) -> None:
+        """Drain queued outbound payloads and half-close sentinels in FIFO order.
+
+        Examples
+        --------
+        >>> import asyncio
+        >>> from libvt.aio import AsyncTerminalStream
+        >>> class _MemWriter:
+        ...     def __init__(self) -> None:
+        ...         self.buf = bytearray()
+        ...     def write(self, data: bytes, /) -> None:
+        ...         self.buf.extend(data)
+        ...     async def drain(self) -> None:
+        ...         await asyncio.sleep(0)
+        ...     def close(self) -> None:
+        ...         pass
+        ...     async def wait_closed(self) -> None:
+        ...         pass
+        >>> async def _demo() -> bytes:
+        ...     w = _MemWriter()
+        ...     stream = AsyncTerminalStream(
+        ...         asyncio.StreamReader(),
+        ...         w,
+        ...         write_high_water=0,
+        ...     )
+        ...     async with stream as s:
+        ...         s.send("a")
+        ...         s.send("b")
+        ...         await s.drain()
+        ...     return bytes(w.buf)
+        >>> asyncio.run(_demo())
+        b'ab'
+        """
+        try:
+            while not self._closed:
+                if self._writer_draining and self.writer is not None:
+                    try:
+                        await self.writer.drain()
+                    except (BrokenPipeError, ConnectionResetError, OSError) as exc:
+                        self._write_error = exc
+                        self._write_queue.clear()
+                        self._write_buffered_bytes = 0
+                        self._writer_draining = False
+                        self._drain_event.set()
+                        return
+                    queued_sum = sum(len(x) for x in self._write_queue if x is not None)
+                    self._write_buffered_bytes = queued_sum
+                    self._writer_draining = False
+
+                if self._write_queue and not self._closed:
+                    item = self._write_queue.popleft()
+                    if item is None:
+                        if self.writer is not None:
+                            eof_fn = getattr(self.writer, "write_eof", None)
+                            if callable(eof_fn):
+                                with contextlib.suppress(
+                                    OSError,
+                                    RuntimeError,
+                                    NotImplementedError,
+                                ):
+                                    eof_fn()
+                        self._drain_event.set()
+                        return
+                    if self.writer is not None:
+                        try:
+                            self.writer.write(item)
+                        except (
+                            BrokenPipeError,
+                            ConnectionResetError,
+                            OSError,
+                        ) as exc:
+                            self._write_error = exc
+                            self._write_queue.clear()
+                            self._write_buffered_bytes = 0
+                            self._writer_draining = False
+                            self._drain_event.set()
+                            return
+                        self._writer_draining = True
+                    continue
+
+                self._write_wakeup.clear()
+                if self._write_queue or self._writer_draining or self._closed:
+                    continue
+                self._drain_event.set()
+                await self._write_wakeup.wait()
+        finally:
+            self._writer_draining = False
+            self._drain_event.set()
+
+    def send(self, data: collections.abc.Buffer | str, /) -> None:
+        r"""Enqueue raw *data* bytes (or UTF-8 string) onto the stream write queue.
+
+        Parameters
+        ----------
+        data : collections.abc.Buffer | str
+            Raw outbound bytes or text encoded as UTF-8.
+
+        Raises
+        ------
+        RuntimeError
+            If no ``writer`` was attached to this stream.
+        OSError
+            If the stream writer has been closed or half-closed via
+            :meth:`write_eof`.
+        BufferError
+            If buffered outbound bytes exceed :attr:`max_write_buffer`.
+
+        Examples
+        --------
+        >>> import asyncio
+        >>> from libvt.aio import AsyncTerminalStream
+        >>> class _MemWriter:
+        ...     def __init__(self) -> None:
+        ...         self.buf = bytearray()
+        ...     def write(self, data: bytes, /) -> None:
+        ...         self.buf.extend(data)
+        ...     async def drain(self) -> None:
+        ...         pass
+        ...     def close(self) -> None:
+        ...         pass
+        ...     async def wait_closed(self) -> None:
+        ...         pass
+        >>> async def _demo() -> bytes:
+        ...     w = _MemWriter()
+        ...     async with AsyncTerminalStream(asyncio.StreamReader(), w) as stream:
+        ...         stream.send("ls\n")
+        ...     return bytes(w.buf)
+        >>> asyncio.run(_demo())
+        b'ls\n'
+        """
+        if isinstance(data, str):
+            self._enqueue_stream_write(data.encode("utf-8"))
+        else:
+            self._enqueue_stream_write(data)
+
+    def send_event(self, event: InputEvent, /) -> None:
+        r"""Encode *event* (filtering ``?1002`` drags) and enqueue outbound bytes.
+
+        Parameters
+        ----------
+        event : InputEvent
+            Keyboard, mouse, focus, or paste event to encode against
+            ``self.terminal.modes``.
+
+        References
+        ----------
+        - `ghostty-org/ghostty src/terminal/modes.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L385-L393>`__
+
+        Examples
+        --------
+        >>> import asyncio
+        >>> from libvt.aio import AsyncTerminalStream
+        >>> from libvt.input import KeyEvent
+        >>> class _MemWriter:
+        ...     def __init__(self) -> None:
+        ...         self.buf = bytearray()
+        ...     def write(self, data: bytes, /) -> None:
+        ...         self.buf.extend(data)
+        ...     async def drain(self) -> None:
+        ...         pass
+        ...     def close(self) -> None:
+        ...         pass
+        ...     async def wait_closed(self) -> None:
+        ...         pass
+        >>> async def _demo() -> bytes:
+        ...     w = _MemWriter()
+        ...     async with AsyncTerminalStream(asyncio.StreamReader(), w) as stream:
+        ...         stream.send_event(KeyEvent("up"))
+        ...     return bytes(w.buf)
+        >>> asyncio.run(_demo())
+        b'\x1b[A'
+        """
+        if isinstance(event, MouseEvent):
+            filtered = self._mouse_tracker.filter_event(
+                event,
+                modes=self.terminal.modes,
+            )
+            if filtered is None:
+                return
+            event = filtered
+        encoded = self.terminal.encode(event)
+        if encoded:
+            self._enqueue_stream_write(encoded)
+
+    def send_key(self, chord: str, /) -> None:
+        r"""Parse *chord* (e.g. ``"ctrl+c"``, ``"enter"``) and enqueue outbound.
+
+        Parameters
+        ----------
+        chord : str
+            Human-readable key chord parsed via :meth:`~libvt.input.KeyEvent.parse`.
+
+        Examples
+        --------
+        >>> import asyncio
+        >>> from libvt.aio import AsyncTerminalStream
+        >>> class _MemWriter:
+        ...     def __init__(self) -> None:
+        ...         self.buf = bytearray()
+        ...     def write(self, data: bytes, /) -> None:
+        ...         self.buf.extend(data)
+        ...     async def drain(self) -> None:
+        ...         pass
+        ...     def close(self) -> None:
+        ...         pass
+        ...     async def wait_closed(self) -> None:
+        ...         pass
+        >>> async def _demo() -> bytes:
+        ...     w = _MemWriter()
+        ...     async with AsyncTerminalStream(asyncio.StreamReader(), w) as stream:
+        ...         stream.send_key("ctrl+c")
+        ...     return bytes(w.buf)
+        >>> asyncio.run(_demo())
+        b'\x03'
+        """
+        self.send_event(KeyEvent.parse(chord))
+
+    def paste(self, text: str, /, *, sanitize: bool = False) -> None:
+        r"""Encode *text* as an atomic :class:`~libvt.input.PasteEvent` frame.
+
+        Wraps *text* in ``ESC [ 200 ~ ... ESC [ 201 ~`` when DEC mode ``?2004``
+        is enabled on ``self.terminal`` and enqueues the entire bracketed frame
+        as a single FIFO item so concurrent replies never interleave inside it.
+
+        Parameters
+        ----------
+        text : str
+            Clipboard text to paste.
+        sanitize : bool
+            When ``False`` (default), raise :exc:`~libvt.exc.UnsafePasteError`
+            on control/escape injection bytes; when ``True``, strip them.
+
+        Raises
+        ------
+        UnsafePasteError
+            If *sanitize* is ``False`` and *text* contains disallowed controls.
+
+        References
+        ----------
+        - `xterm Control Sequences — Bracketed Paste Mode (?2004)
+          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+        - `ghostty-org/ghostty src/terminal/modes.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L401>`__
+
+        Examples
+        --------
+        >>> import asyncio
+        >>> from libvt.aio import AsyncTerminalStream
+        >>> class _MemWriter:
+        ...     def __init__(self) -> None:
+        ...         self.buf = bytearray()
+        ...     def write(self, data: bytes, /) -> None:
+        ...         self.buf.extend(data)
+        ...     async def drain(self) -> None:
+        ...         pass
+        ...     def close(self) -> None:
+        ...         pass
+        ...     async def wait_closed(self) -> None:
+        ...         pass
+        >>> async def _demo() -> bytes:
+        ...     w = _MemWriter()
+        ...     async with AsyncTerminalStream(asyncio.StreamReader(), w) as stream:
+        ...         stream.terminal.feed(b"\x1b[?2004h")
+        ...         stream.paste("line1\nline2")
+        ...     return bytes(w.buf)
+        >>> asyncio.run(_demo())
+        b'\x1b[200~line1\nline2\x1b[201~'
+        """
+        self.send_event(PasteEvent(text=text, sanitize=sanitize))
+
+    def write_eof(self) -> None:
+        """Signal half-close EOF on ``writer`` after queued outbound bytes flush.
+
+        Raises
+        ------
+        RuntimeError
+            If no ``writer`` was attached to this stream.
+        OSError
+            If the stream has already been closed via :meth:`aclose`.
+
+        Examples
+        --------
+        >>> import asyncio
+        >>> from libvt.aio import AsyncTerminalStream
+        >>> class _EofWriter:
+        ...     def __init__(self) -> None:
+        ...         self.eof_sent = False
+        ...     def write(self, data: bytes, /) -> None:
+        ...         pass
+        ...     def write_eof(self) -> None:
+        ...         self.eof_sent = True
+        ...     async def drain(self) -> None:
+        ...         pass
+        ...     def close(self) -> None:
+        ...         pass
+        ...     async def wait_closed(self) -> None:
+        ...         pass
+        >>> async def _demo() -> bool:
+        ...     w = _EofWriter()
+        ...     async with AsyncTerminalStream(asyncio.StreamReader(), w) as stream:
+        ...         stream.write_eof()
+        ...     return w.eof_sent
+        >>> asyncio.run(_demo())
+        True
+        """
+        if self.writer is None:
+            msg = "AsyncTerminalStream has no writer attached"
+            raise RuntimeError(msg)
+        if self._closed:
+            raise OSError(errno.EBADF, "stream writer is closed")
+        if self._write_eof_queued:
+            return
+        self._write_eof_queued = True
+        if not self._write_queue and not self._writer_draining:
+            eof_fn = getattr(self.writer, "write_eof", None)
+            if callable(eof_fn):
+                with contextlib.suppress(OSError, RuntimeError, NotImplementedError):
+                    eof_fn()
+            return
+        self._drain_event.clear()
+        self._write_queue.append(None)
+        self._write_wakeup.set()
+        self._ensure_writer_task()
+
+    async def drain(self) -> None:
+        """Flush queued outbound frames and await ``writer.drain()``.
+
+        Always yields at least one event-loop turn (``await asyncio.sleep(0)``)
+        and propagates non-EOF peer write errors recorded by the background
+        writer task.
+
+        Raises
+        ------
+        OSError
+            If a non-EOF transport error occurred while flushing ``writer``.
+
+        Examples
+        --------
+        >>> import asyncio
+        >>> from libvt.aio import AsyncTerminalStream
+        >>> async def _check() -> int:
+        ...     s = AsyncTerminalStream(asyncio.StreamReader())
+        ...     await s.drain()
+        ...     return s.write_buffer_size
+        >>> asyncio.run(_check())
+        0
+        """
+        if self.writer is None:
+            await asyncio.sleep(0)
+            return
+        if not self._write_queue and not self._writer_draining:
+            await asyncio.sleep(0)
+        while (
+            (self._write_queue or self._writer_draining)
+            and not self._closed
+            and self._write_error is None
+        ):
+            self._ensure_writer_task()
+            await self._drain_event.wait()
+        if (
+            self._write_error is not None
+            and self._write_error.errno not in _PEER_EOF_ERRNOS
+            and not self._closed
+        ):
+            raise self._write_error
 
     def _cancel_sync_timer(self) -> None:
         if self._sync_timer_handle is not None:
@@ -382,9 +996,7 @@ class AsyncTerminalStream:
         else:
             self._update_sync_timer(time.monotonic())
         if replies and self.writer is not None and not self._closed:
-            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-                self.writer.write(replies)
-                await self.writer.drain()
+            self._enqueue_stream_write(replies, is_reply=True)
         return True
 
     async def _pump_loop(self) -> None:
@@ -400,11 +1012,15 @@ class AsyncTerminalStream:
         if self._task is None or self._task.done():
             self._closed = False
             self._task = asyncio.create_task(self._pump_loop())
+        if self._write_queue or self._writer_draining:
+            self._ensure_writer_task()
         return self._task
 
     async def aclose(self) -> None:
-        """Cancel background pump task, expire ``?2026`` holds, and close writer."""
+        """Cancel pump and writer tasks, expire ``?2026`` holds, and close writer."""
         self._closed = True
+        self._write_wakeup.set()
+        self._drain_event.set()
         self._cancel_sync_timer()
         try:
             if self._task is not None:
@@ -412,6 +1028,11 @@ class AsyncTerminalStream:
                 with contextlib.suppress(asyncio.CancelledError):
                     await self._task
                 self._task = None
+            if self._writer_task is not None:
+                self._writer_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._writer_task
+                self._writer_task = None
             if self.writer is not None:
                 self.writer.close()
                 with contextlib.suppress(OSError):
@@ -420,6 +1041,11 @@ class AsyncTerminalStream:
             if self.terminal._on_reply_queued == self._flush_terminal_replies:
                 self.terminal._on_reply_queued = None
             self._task = None
+            self._writer_task = None
+            self._write_queue.clear()
+            self._write_buffered_bytes = 0
+            self._writer_draining = False
+            self._drain_event.set()
             self._cancel_sync_timer()
             self.terminal.expire_synchronized_output()
             self._sync_started_at = None
@@ -607,6 +1233,7 @@ class PtySession:
         self.sync_timeout = sync_timeout
         self.write_high_water = eff_hw
         self.max_write_buffer = eff_max
+        self._mouse_tracker = MouseTracker()
         self._frame_event = asyncio.Event()
         self._drain_event = asyncio.Event()
         self._drain_event.set()
@@ -922,6 +1549,14 @@ class PtySession:
 
     def send_event(self, event: InputEvent, /) -> None:
         """Encode *event* via :meth:`~libvt.terminal.Terminal.encode` and enqueue."""
+        if isinstance(event, MouseEvent):
+            filtered = self._mouse_tracker.filter_event(
+                event,
+                modes=self.terminal.modes,
+            )
+            if filtered is None:
+                return
+            event = filtered
         encoded = self.terminal.encode(event)
         if encoded:
             self._enqueue_write(encoded)
@@ -1329,6 +1964,7 @@ async def open_pty(
 
 
 __all__ = [
+    "AsyncSession",
     "AsyncTerminalStream",
     "PtySession",
     "ReplyWriter",

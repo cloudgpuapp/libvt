@@ -1107,6 +1107,7 @@ class Formatter:
                 code = raw & ~DEC_PRIVATE_MASK
                 if mode not in (
                     Mode.DECAWM,
+                    Mode.AUTO_REPEAT,
                     Mode.DECTCEM,
                     Mode.ALTERNATE_SCROLL,
                     Mode.GRAPHEME_CLUSTERING,
@@ -1116,6 +1117,8 @@ class Formatter:
                 out.append(f"\x1b[{raw}h")
         if Mode.DECAWM not in export_modes:
             out.append("\x1b[?7l")
+        if Mode.AUTO_REPEAT not in export_modes:
+            out.append("\x1b[?8l")
         if Mode.DECTCEM not in export_modes:
             out.append("\x1b[?25l")
         if Mode.ALTERNATE_SCROLL not in export_modes:
@@ -1789,6 +1792,7 @@ class Terminal:
         self._saved_primary = _SavedCursor(g_sets=def_g)
         self._saved_alt = _SavedCursor(g_sets=def_g)
         self._saved_decsc = _SavedCursor(g_sets=def_g)
+        self._saved_private_modes: dict[Mode, bool] = {}
         self._has_alt_saved: bool = False
         self._last_printed: str = ""
         self._last_printed_pos: tuple[int, int] | None = None
@@ -2864,11 +2868,13 @@ class Terminal:
                 Mode.DECOM,
                 Mode.REVERSE_WRAP,
                 Mode.DECCKM,
+                Mode.APPLICATION_KEYPAD,
                 Mode.DECLRMM,
             ):
                 self._modes.set_mode(mode_off, enabled=False)
             for mode_on in (
                 Mode.DECAWM,
+                Mode.AUTO_REPEAT,
                 Mode.DECTCEM,
             ):
                 self._modes.set_mode(mode_on, enabled=True)
@@ -2942,6 +2948,7 @@ class Terminal:
             self._guest_bg_rgb = None
             self._guest_cursor_rgb = None
             self._guest_palette.clear()
+            self._saved_private_modes.clear()
             self._bump_appearance()
             self._title_stack.clear()
             self._icon_title_stack.clear()
@@ -4018,7 +4025,11 @@ class Terminal:
                 self._gl = 3
             elif final == 0x63:  # ESC c RIS
                 self.reset(soft=False)
-            elif final not in (0x3D, 0x3E):  # ignore DECKPAM / DECKPNM
+            elif final == 0x3D:  # ESC = DECKPAM
+                self._apply_mode(66, private=True, enabled=True)
+            elif final == 0x3E:  # ESC > DECKPNM
+                self._apply_mode(66, private=True, enabled=False)
+            else:
                 self._unhandled("esc", f"ESC {chr(final)}")
         elif intermediates in (b"(", b")", b"*", b"+"):
             slot = {b"(": 0, b")": 1, b"*": 2, b"+": 3}[intermediates]
@@ -4043,6 +4054,198 @@ class Terminal:
         else:
             inter_s = intermediates.decode("ascii", errors="replace")
             self._unhandled("esc", f"ESC {inter_s}{chr(final)}")
+
+    def _is_private_mode_supported(self, mode: Mode) -> bool:
+        """Return ``True`` when DEC private *mode* is supported by the active profile.
+
+        Parameters
+        ----------
+        mode : Mode
+            DEC private mode candidate.
+
+        Returns
+        -------
+        bool
+            ``False`` when the active :class:`~libvt.config.Profile` disables
+            ``?69`` (``DECLRMM``), ``?1048`` (under separate alt cursor save),
+            or ``?1016`` (when cell pixel dimensions are non-positive).
+
+        References
+        ----------
+        - `ghostty-org/ghostty src/terminal/modes.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L81-L95>`__
+        - `tmux/tmux input.c (3.8)
+          <https://github.com/tmux/tmux/blob/3.8/input.c#L1945-L1993>`__
+
+        Examples
+        --------
+        >>> from libvt.contrib.tmux.profile import tmux_profile
+        >>> from libvt.modes import Mode
+        >>> from libvt.terminal import Terminal
+        >>> Terminal()._is_private_mode_supported(Mode.DECLRMM)
+        True
+        >>> Terminal(profile=tmux_profile())._is_private_mode_supported(Mode.DECLRMM)
+        False
+        """
+        if mode == Mode.DECLRMM and not self._profile.screen.declrmm_enabled:
+            return False
+        if mode == Mode.DECSC_1048 and self._profile.screen.separate_alt_save_cursor:
+            return False
+        return not (
+            mode == Mode.MOUSE_SGR_PIXELS
+            and (
+                self._profile.screen.cell_width_px <= 0
+                or self._profile.screen.cell_height_px <= 0
+            )
+        )
+
+    def _xtsave_modes(self, params: CsiParams) -> None:
+        r"""Save DEC private mode flags for ``XTSAVE`` (``CSI ? Pm s``).
+
+        When *params* carries no arguments (``CSI ? s``), snapshots every
+        profile-supported DEC private mode except ``?1048``; otherwise saves
+        each explicit ``Pm`` code while ignoring omitted parameters.
+
+        Parameters
+        ----------
+        params : CsiParams
+            Parsed ``CSI ? ... s`` parameter list.
+
+        References
+        ----------
+        - `xterm Control Sequences — XTSAVE (CSI ? Pm s)
+          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+        - `ghostty-org/ghostty src/terminal/modes.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L57-L68>`__
+        - `tmux/tmux input.c (3.8)
+          <https://github.com/tmux/tmux/blob/3.8/input.c#L1945-L1993>`__
+
+        Examples
+        --------
+        >>> from libvt.modes import Mode
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(rows=4, cols=10)
+        >>> term.feed(b"\x1b[?2004h\x1b[?2004s\x1b[?2004l")
+        >>> term.modes.is_set(Mode.BRACKETED_PASTE)
+        False
+        >>> term._saved_private_modes[Mode.BRACKETED_PASTE]
+        True
+        """
+        if not self._profile.screen.xtsave_enabled:
+            return
+        if not params.values:
+            entered_alt = next(
+                iter(self._modes.enabled_modes() & ALT_SCREEN_MODES),
+                Mode.ALT_SCREEN,
+            )
+            for alt_m in ALT_SCREEN_MODES:
+                if alt_m != entered_alt:
+                    self._saved_private_modes.pop(alt_m, None)
+            targets = [
+                m
+                for m in Mode
+                if (int(m) & DEC_PRIVATE_MASK)
+                and m not in (Mode.DECSC_1048, Mode.SYNCHRONIZED_OUTPUT)
+                and (m not in ALT_SCREEN_MODES or m == entered_alt)
+                and self._is_private_mode_supported(m)
+            ]
+        else:
+            targets = []
+            for idx, code in enumerate(params.values):
+                if (params.omitted_mask >> idx) & 1:
+                    continue
+                if not (0 <= code < DEC_PRIVATE_MASK):
+                    continue
+                try:
+                    m = Mode(DEC_PRIVATE_MASK | code)
+                except ValueError:
+                    continue
+                if m != Mode.DECSC_1048 and self._is_private_mode_supported(m):
+                    targets.append(m)
+        for m in targets:
+            if m in ALT_SCREEN_MODES:
+                for alt_m in ALT_SCREEN_MODES:
+                    if alt_m != m:
+                        self._saved_private_modes.pop(alt_m, None)
+                self._saved_private_modes[m] = self._screens.active_is_alt
+            else:
+                self._saved_private_modes[m] = self._modes.is_set(m)
+
+    def _xtrestore_modes(self, params: CsiParams) -> None:
+        r"""Restore saved DEC private modes for ``XTRESTORE`` (``CSI ? Pm r``).
+
+        Applies each previously saved mode whose effective state differs from
+        the saved value through :meth:`_apply_mode` so screen-switching
+        (``?1049``), synchronized-output (``?2026``), and margin (``?69``)
+        transitions execute identically to ``DECSET`` / ``DECRST`` without
+        disturbing unchanged modes.
+
+        Parameters
+        ----------
+        params : CsiParams
+            Parsed ``CSI ? ... r`` parameter list.
+
+        References
+        ----------
+        - `xterm Control Sequences — XTRESTORE (CSI ? Pm r)
+          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+        - `ghostty-org/ghostty src/terminal/modes.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L70-L79>`__
+
+        Examples
+        --------
+        >>> from libvt.modes import Mode
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(rows=4, cols=10)
+        >>> term.feed(b"\x1b[?2004h\x1b[?2004s\x1b[?2004l\x1b[?2004r")
+        >>> term.modes.is_set(Mode.BRACKETED_PASTE)
+        True
+        """
+        if not self._profile.screen.xtsave_enabled or not self._saved_private_modes:
+            return
+        if not params.values:
+            items = [
+                (m, v)
+                for m, v in self._saved_private_modes.items()
+                if m != Mode.SYNCHRONIZED_OUTPUT
+            ]
+        else:
+            items = []
+            for idx, code in enumerate(params.values):
+                if (params.omitted_mask >> idx) & 1:
+                    continue
+                if not (0 <= code < DEC_PRIVATE_MASK):
+                    continue
+                try:
+                    m = Mode(DEC_PRIVATE_MASK | code)
+                except ValueError:
+                    continue
+                if m in ALT_SCREEN_MODES:
+                    saved_alt = next(
+                        (
+                            self._saved_private_modes[alt_m]
+                            for alt_m in ALT_SCREEN_MODES
+                            if alt_m in self._saved_private_modes
+                        ),
+                        None,
+                    )
+                    if saved_alt is not None:
+                        items.append((m, saved_alt))
+                elif m in self._saved_private_modes:
+                    items.append((m, self._saved_private_modes[m]))
+        for m, saved_enabled in items:
+            cur_enabled = (
+                self._screens.active_is_alt
+                if m in ALT_SCREEN_MODES
+                else self._modes.is_set(m)
+            )
+            if cur_enabled == saved_enabled:
+                continue
+            self._apply_mode(
+                int(m) & ~DEC_PRIVATE_MASK,
+                private=True,
+                enabled=saved_enabled,
+            )
 
     def _apply_mode(self, code: int, *, private: bool, enabled: bool) -> None:
         if not (0 <= code < DEC_PRIVATE_MASK):
@@ -4541,6 +4744,10 @@ class Terminal:
             elif final == ord("S") and 1 <= len(params.values) <= 4:  # XTSMGRAPHICS
                 pi = params.raw_or_default(0, 0)
                 self._emit_reply(f"\x1b[?{pi};3S".encode("ascii"))
+            elif final == ord("s"):  # XTSAVE: CSI ? Pm s
+                self._xtsave_modes(params)
+            elif final == ord("r"):  # XTRESTORE: CSI ? Pm r
+                self._xtrestore_modes(params)
             return
 
         if prefix != 0:

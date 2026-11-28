@@ -15,8 +15,9 @@ import typing as t
 import pytest
 
 import libvt
-from libvt.aio import AsyncTerminalStream, _pack_winsize, open_pty
+from libvt.aio import AsyncSession, AsyncTerminalStream, _pack_winsize, open_pty
 from libvt.exc import TerminalTimeoutError
+from libvt.input import MouseAction, MouseButton, MouseEvent
 from libvt.parser import ParserState
 
 
@@ -62,6 +63,7 @@ async def test_async_terminal_stream_sync_coalescing_replies_and_timeout() -> No
     await stream.pump_once()
     stream.terminal.enqueue_reply(b"\x1b]52;c;aGk=\x07")
     stream.terminal.set_theme(scheme=libvt.ColorScheme.LIGHT)
+    await stream.drain()
     assert bytes(writer.buffer) == b"\x1b[1;7R\x1b]52;c;aGk=\x07\x1b[?997;2n"
     await stream.aclose()
     assert stream.terminal._on_reply_queued is None
@@ -354,3 +356,132 @@ async def test_pty_session_write_queue_paste_ordering_resize_and_cancel() -> Non
     with pytest.raises(OSError) as fd_exc:  # noqa: PT011
         os.fstat(captured_fd)
     assert fd_exc.value.errno == errno.EBADF
+
+
+class _StalledDrainWriter:
+    """Writer stub whose ``drain()`` blocks until ``release`` is set."""
+
+    def __init__(self) -> None:
+        self.frames: list[bytes] = []
+        self.eof_marked = False
+        self.closed = False
+        self.release = asyncio.Event()
+
+    def write(self, data: bytes, /) -> None:
+        self.frames.append(bytes(data))
+
+    async def drain(self) -> None:
+        await self.release.wait()
+
+    def write_eof(self) -> None:
+        self.eof_marked = True
+
+    def close(self) -> None:
+        self.closed = True
+        self.release.set()
+
+    async def wait_closed(self) -> None:
+        await asyncio.sleep(0)
+
+
+async def test_async_session_bidirectional_nonblocking_paste_and_mouse_dedup() -> None:
+    """``AsyncTerminalStream`` satisfies ``AsyncSession`` without reader deadlocks."""
+    reader = asyncio.StreamReader()
+    stalled = _StalledDrainWriter()
+    async with AsyncTerminalStream(
+        reader,
+        stalled,
+        rows=4,
+        cols=30,
+        write_high_water=0,
+    ) as stream:
+        assert isinstance(stream, AsyncSession)
+        reader.feed_data(b"\x1b[?2004h\x1b[?1002;1006hREADY")
+        await stream.wait_for("READY", timeout=0.5)
+
+        # Outbound paste() stalls in writer.drain(), yet inbound reader keeps pumping
+        # and auto-replies queue behind the atomic bracketed paste without splitting it!
+        stream.paste("hello\nworld")
+        reader.feed_data(b"\r\nAFTER_STALL\x1b[6n")
+        snap = await stream.wait_for("AFTER_STALL", timeout=0.5)
+        assert "AFTER_STALL" in snap.text
+
+        # ?1002 duplicate drag cell is filtered by stream.send_event()!
+        stream.send_event(
+            MouseEvent(button=MouseButton.LEFT, action=MouseAction.PRESS, row=0, col=1)
+        )
+        stream.send_event(
+            MouseEvent(button=MouseButton.LEFT, action=MouseAction.MOVE, row=0, col=1)
+        )
+        stream.send_event(
+            MouseEvent(button=MouseButton.LEFT, action=MouseAction.MOVE, row=0, col=2)
+        )
+        stream.send_key("enter")
+        stream.write_eof()
+
+        stalled.release.set()
+        await stream.drain()
+
+    assert stalled.frames == [
+        b"\x1b[200~hello\nworld\x1b[201~",
+        b"\x1b[2;12R",
+        b"\x1b[<0;2;1M",
+        b"\x1b[<32;3;1M",
+        b"\r",
+    ]
+    assert stalled.eof_marked is True
+
+    # Default write_high_water drains all queued frames + write_eof(), pre-loop
+    # writes start flushing on start(), idle _writer_loop clears _write_wakeup,
+    # and TLS NotImplementedError on idle write_eof() is suppressed cleanly.
+    class _AsyncDrainWriter:
+        def __init__(self) -> None:
+            self.frames: list[bytes] = []
+            self.eof_marked = False
+
+        def write(self, data: bytes, /) -> None:
+            self.frames.append(bytes(data))
+
+        async def drain(self) -> None:
+            await asyncio.sleep(0)
+
+        def write_eof(self) -> None:
+            self.eof_marked = True
+
+        def close(self) -> None:
+            pass
+
+        async def wait_closed(self) -> None:
+            await asyncio.sleep(0)
+
+    def_w = _AsyncDrainWriter()
+    async with AsyncTerminalStream(asyncio.StreamReader(), def_w) as def_stream:
+        def_stream.send("one\n")
+        def_stream.send("two\n")
+        def_stream.send("three\n")
+        def_stream.write_eof()
+        await def_stream.drain()
+    assert def_w.frames == [b"one\n", b"two\n", b"three\n"]
+    assert def_w.eof_marked is True
+
+    pre_r = asyncio.StreamReader()
+    pre_w = _AsyncDrainWriter()
+    pre_stream = AsyncTerminalStream(pre_r, pre_w)
+    pre_stream.send("pre1;")
+    pre_stream.send("pre2")
+    async with pre_stream:
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert pre_w.frames == [b"pre1;", b"pre2"]
+        assert pre_stream._write_wakeup.is_set() is False
+
+    class _TlsNoEofWriter(_AsyncDrainWriter):
+        def write_eof(self) -> None:
+            raise NotImplementedError
+
+    async with AsyncTerminalStream(
+        asyncio.StreamReader(),
+        _TlsNoEofWriter(),
+    ) as tls_stream:
+        tls_stream.write_eof()

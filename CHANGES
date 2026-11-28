@@ -114,6 +114,25 @@ prof = Profile(
 
 ### What's new
 
+#### `XTSAVE`/`XTRESTORE`, legacy input modes, and `AsyncSession` (#29, #42)
+
+{class}`~libvt.terminal.Terminal` implements `XTSAVE` (`CSI ? Pm s`) and
+`XTRESTORE` (`CSI ? Pm r`) single-slot DEC private mode save/restore (gated on
+{attr}`~libvt.config.ScreenBehavior.xtsave_enabled`), plus DEC modes `?8`
+({attr}`~libvt.modes.Mode.AUTO_REPEAT`), `?66`
+({attr}`~libvt.modes.Mode.APPLICATION_KEYPAD`, reconciled with `ESC =` /
+`ESC >`), and `?67` ({attr}`~libvt.modes.Mode.BACKARROW_IS_BS`).
+{class}`~libvt.input.MouseTracker` deduplicates same-cell `?1002` drag motion
+outside stateless {meth}`~libvt.terminal.Terminal.encode`, and
+{class}`~libvt.aio.AsyncTerminalStream` adds non-blocking outbound
+{meth}`~libvt.aio.AsyncTerminalStream.send`,
+{meth}`~libvt.aio.AsyncTerminalStream.send_event`,
+{meth}`~libvt.aio.AsyncTerminalStream.send_key`,
+{meth}`~libvt.aio.AsyncTerminalStream.paste`,
+{meth}`~libvt.aio.AsyncTerminalStream.drain`, and
+{meth}`~libvt.aio.AsyncTerminalStream.write_eof` methods under the shared
+{class}`~libvt.aio.AsyncSession` protocol.
+
 #### Committed `Snapshot.appearance`, `set_theme()`, and `DECSCNM` (`?5`) (#41)
 
 {class}`~libvt.style.Appearance` captures active color scheme, default

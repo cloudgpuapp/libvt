@@ -9,12 +9,14 @@ from libvt.config import ClipboardReadPolicy, Policy
 from libvt.exc import UnsafePasteError
 from libvt.input import (
     FocusEvent,
+    KeyAction,
     KeyEvent,
     KeyMod,
     KittyKeyboardFlags,
     MouseAction,
     MouseButton,
     MouseEvent,
+    MouseTracker,
     PasteEvent,
 )
 
@@ -217,3 +219,141 @@ def test_xtmodkeys_alternate_scroll_1007_and_sgr_pixel_1016() -> None:
     strict_t.feed(b"\x1b[?1016$p\x1b[?1000;1006;1016h")
     assert strict_t.drain_replies() == b"\x1b[?1016;0$y"
     assert strict_t.encode(auto_px) == b"\x1b[<0;4;3M"
+
+
+def test_xtsave_xtrestore_decarm_8_decnkm_66_decbkm_67_and_mouse_tracker() -> None:
+    """``XTSAVE``/``XTRESTORE``, ``?8``/``?66``/``?67``, and ``MouseTracker``."""
+    term = libvt.Terminal(rows=4, cols=16, policy=Policy(strict=True))
+
+    # ?8 (AUTO_REPEAT) default-enabled; ?8l drops repeats unless Kitty event types on.
+    rep_a = KeyEvent(key="a", action=KeyAction.REPEAT)
+    assert term.modes.is_set(libvt.Mode.AUTO_REPEAT) is True
+    assert term.encode(rep_a) == b"a"
+    term.feed(b"\x1b[?8l")
+    assert term.encode(rep_a) == b""
+    term.feed(b"\x1b[>3u")
+    assert term.encode(rep_a) == b"\x1b[97;1:2u"
+    term.feed(b"\x1b[<1u\x1b[?8h")
+    assert term.encode(rep_a) == b"a"
+
+    # ?66 (APPLICATION_KEYPAD) via ESC = / ESC > and ?66h / ?66l.
+    assert term.encode(KeyEvent(key="kp_5")) == b"5"
+    assert term.encode(KeyEvent(key="kp_enter")) == b"\r"
+    term.feed(b"\x1b=")
+    assert term.modes.is_set(libvt.Mode.APPLICATION_KEYPAD) is True
+    assert term.encode(KeyEvent(key="kp_5")) == b"\x1bOu"
+    assert term.encode(KeyEvent(key="kp_enter")) == b"\x1bOM"
+    term.feed(b"\x1b>")
+    assert term.modes.is_set(libvt.Mode.APPLICATION_KEYPAD) is False
+    assert term.encode(KeyEvent(key="kp_5")) == b"5"
+
+    # Under >2u (REPORT_EVENT_TYPES alone), keypad & char RELEASE emit CSI u,
+    # while unmodified Enter/Tab/Backspace suppress RELEASE unless >8u is set.
+    term.feed(b"\x1b[>2u")
+    assert (
+        term.encode(KeyEvent(key="kp_5", action=KeyAction.RELEASE))
+        == b"\x1b[57404;1:3u"
+    )
+    assert term.encode(KeyEvent(key="a", action=KeyAction.RELEASE)) == b"\x1b[97;1:3u"
+    assert term.encode(KeyEvent(key="enter", action=KeyAction.RELEASE)) == b""
+    assert (
+        term.encode(KeyEvent(key="escape", action=KeyAction.RELEASE)) == b"\x1b[27;1:3u"
+    )
+    term.feed(b"\x1b[<1u")
+
+    # ?67 (BACKARROW_IS_BS): ?67l -> 0x7f (Ctrl -> 0x08), ?67h -> 0x08 (Ctrl -> 0x7f).
+    assert term.encode(KeyEvent.parse("backspace")) == b"\x7f"
+    assert term.encode(KeyEvent.parse("ctrl+backspace")) == b"\x08"
+    term.feed(b"\x1b[?67h")
+    assert term.encode(KeyEvent.parse("backspace")) == b"\x08"
+    assert term.encode(KeyEvent.parse("ctrl+backspace")) == b"\x7f"
+    assert term.encode(KeyEvent.parse("alt+backspace")) == b"\x1b\x08"
+    term.feed(b"\x1b[>8u")
+    assert term.encode(KeyEvent.parse("backspace")) == b"\x1b[127u"
+    term.feed(b"\x1b[<1u")
+
+    # XTSAVE (CSI ? Pm s) & XTRESTORE (CSI ? Pm r) across ?25, ?66, ?67, ?2004, ?1049.
+    term.feed(b"PRIM\x1b[?25;66;67;2004;1049s")
+    term.feed(b"\x1b[?25l\x1b[?66h\x1b[?67l\x1b[?2004h\x1b[?1049hALT")
+    assert term.screens.active_is_alt is True
+    assert term.cursor.visible is False
+    assert term.modes.is_set(libvt.Mode.APPLICATION_KEYPAD) is True
+    assert term.modes.is_set(libvt.Mode.BACKARROW_IS_BS) is False
+    term.feed(b"\x1b[?25;66;67;2004;1049r")
+    assert term.screens.active_is_alt is False
+    assert term.text == "PRIM"
+    assert term.cursor.visible is True
+    assert term.modes.is_set(libvt.Mode.APPLICATION_KEYPAD) is False
+    assert term.modes.is_set(libvt.Mode.BACKARROW_IS_BS) is True
+    assert term.modes.is_set(libvt.Mode.BRACKETED_PASTE) is False
+
+    # Empty-param CSI ? s / CSI ? r preserves cursor (no spurious DECOM home),
+    # keeps active ?47/?1049 alt screen intact, ignores transient ?2026, and
+    # survives DECSTR (CSI ! p) while clearing on RIS (ESC c).
+    term.feed(b"\x1b[2;5H\x1b[?s\x1b[?8l\x1b[?2004h\x1b[!p\x1b[?r")
+    assert (term.cursor.row, term.cursor.col) == (1, 4)
+    assert term.modes.is_set(libvt.Mode.AUTO_REPEAT) is True
+    assert term.modes.is_set(libvt.Mode.BRACKETED_PASTE) is False
+
+    alt_t = libvt.Terminal(rows=3, cols=12, policy=Policy(strict=True))
+    alt_t.feed(b"\x1b[?1049h\x1b[2;3HTUI\x1b[?2026h\x1b[?s\x1b[?2026l\x1b[?r")
+    assert alt_t.screens.active_is_alt is True
+    assert alt_t.synchronized is False
+    assert alt_t[1].text == "  TUI"
+    assert (alt_t.cursor.row, alt_t.cursor.col) == (1, 5)
+    # Cross-code alt save (?47s while in ?1049h) records active_is_alt=True:
+    alt_t.feed(b"\x1b[?47s\x1b[?1049l\x1b[?47r")
+    assert alt_t.screens.active_is_alt is True
+    # RIS clears saved private modes:
+    alt_t.feed(b"\x1bc\x1b[?47r")
+    assert alt_t.screens.active_is_alt is False
+
+    # MouseTracker deduplicates same-cell ?1002 drags while Terminal.encode stays pure.
+    term.feed(b"\x1b[?1002;1006h")
+    tracker = MouseTracker()
+    press = MouseEvent(button=MouseButton.LEFT, action=MouseAction.PRESS, row=1, col=2)
+    drag_same = MouseEvent(
+        button=MouseButton.LEFT,
+        action=MouseAction.MOVE,
+        row=1,
+        col=2,
+    )
+    drag_next = MouseEvent(
+        button=MouseButton.LEFT,
+        action=MouseAction.MOVE,
+        row=1,
+        col=3,
+    )
+    release = MouseEvent(
+        button=MouseButton.LEFT,
+        action=MouseAction.RELEASE,
+        row=1,
+        col=3,
+    )
+    # Pure Terminal.encode never mutates drag state on repeated calls:
+    assert term.encode(drag_same) == b"\x1b[<32;3;2M"
+    assert term.encode(drag_same) == b"\x1b[<32;3;2M"
+
+    assert tracker.filter_event(press, modes=term.modes) == press
+    assert tracker.filter_event(drag_same, modes=term.modes) is None
+    # Modifier or button changes within the same cell under ?1002 pass through:
+    drag_shift = MouseEvent(
+        button=MouseButton.LEFT,
+        action=MouseAction.MOVE,
+        row=1,
+        col=2,
+        modifiers=KeyMod.SHIFT,
+    )
+    assert tracker.filter_event(drag_shift, modes=term.modes) == drag_shift
+    assert tracker.filter_event(drag_shift, modes=term.modes) is None
+    assert tracker.filter_event(drag_next, modes=term.modes) == drag_next
+    assert tracker.filter_event(drag_next, modes=term.modes) is None
+    assert tracker.filter_event(release, modes=term.modes) == release
+    # PRESS while mouse tracking is disabled does not poison subsequent ?1002 drags:
+    off_modes = libvt.ModeState()
+    assert tracker.filter_event(press, modes=off_modes) == press
+    assert tracker.filter_event(drag_same, modes=term.modes) == drag_same
+    # Under ?1003 any-event tracking, same-cell motion is not suppressed:
+    term.feed(b"\x1b[?1003h")
+    assert tracker.filter_event(drag_next, modes=term.modes) == drag_next
+    assert tracker.filter_event(drag_next, modes=term.modes) == drag_next

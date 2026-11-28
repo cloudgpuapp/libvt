@@ -155,6 +155,7 @@ def tmux_profile(
             rep_wraps=at_least_3_9,
             decstr_enabled=False,
             declrmm_enabled=False,
+            xtsave_enabled=False,
             separate_alt_save_cursor=True,
             ris_alt_screen=RisAltScreenBehavior.KEEP_ACTIVE_SCREEN,
             allow_esc_k_title=True,

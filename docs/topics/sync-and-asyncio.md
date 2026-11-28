@@ -49,10 +49,12 @@ batch.
 ## Asyncio streams and POSIX PTYs
 
 {class}`~libvt.aio.AsyncTerminalStream` feeds an {class}`asyncio.StreamReader`
-into a terminal and can write terminal replies back to a stream.
+into a terminal and drives outbound input over an optional writer.
 {func}`~libvt.aio.open_pty` starts a child process in a POSIX PTY and yields a
 {class}`~libvt.aio.PtySession` (Linux, macOS, and BSD; raises
-{exc}`NotImplementedError` on Windows).
+{exc}`NotImplementedError` on Windows). Both satisfy the structural
+{class}`~libvt.aio.AsyncSession` protocol (`terminal`, `eof`, `send`,
+`send_event`, `send_key`, `paste`, `drain`, `wait_for`, `aclose`).
 
 ### Waiting for screen state
 
@@ -80,13 +82,17 @@ and recent decoded input attached via `__notes__`:
 
 ### Write queues and backpressure
 
-{meth}`PtySession.send() <libvt.aio.PtySession.send>`,
+Both {class}`~libvt.aio.AsyncTerminalStream` and {class}`~libvt.aio.PtySession`
+queue outbound {meth}`~libvt.aio.PtySession.send`,
 {meth}`~libvt.aio.PtySession.send_event`,
 {meth}`~libvt.aio.PtySession.send_key`, {meth}`~libvt.aio.PtySession.paste`,
-and automatic query replies share a bounded FIFO queue drained via
-`loop.add_writer`. Call `await session.drain()`
-({meth}`~libvt.aio.PtySession.drain`) to pause while queued bytes exceed
-`write_high_water`; exceeding `max_write_buffer` raises {exc}`BufferError`.
+and automatic query replies onto a single bounded FIFO queue (`StreamWriter`
+background flusher on {class}`~libvt.aio.AsyncTerminalStream`, paired with
+{meth}`~libvt.aio.AsyncTerminalStream.write_eof` for half-close; `add_writer` on
+{class}`~libvt.aio.PtySession`). Call `await session.drain()`
+({meth}`~libvt.aio.AsyncTerminalStream.drain` /
+{meth}`~libvt.aio.PtySession.drain`) to flush or apply backpressure; exceeding
+`max_write_buffer` raises {exc}`BufferError`.
 
 ### Resizing
 
