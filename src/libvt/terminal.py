@@ -2148,6 +2148,8 @@ class Terminal:
 
         Raises
         ------
+        TypeError
+            If *scheme* is a ``bool`` rather than a :class:`~libvt.config.ColorScheme`.
         ValueError
             If any RGB channel or palette index falls outside ``0..255``.
 
@@ -2170,6 +2172,9 @@ class Terminal:
         >>> term.drain_replies()
         b'\x1b[?997;2n'
         """
+        if isinstance(scheme, bool):
+            msg = f"scheme must be ColorScheme, got {scheme!r}"
+            raise TypeError(msg)
         new_scheme = self._host_scheme if scheme is None else ColorScheme(scheme)
         new_fg = (
             self._host_fg_rgb
@@ -2195,7 +2200,9 @@ class Terminal:
                 if isinstance(k, bool) or not isinstance(k, int) or not (0 <= k <= 255):
                     msg = f"palette index must be an int in 0..255, got {k!r}"
                     raise ValueError(msg)
-                new_pal[k] = _validate_rgb_triplet(v, f"palette[{k}]")
+                rgb = _validate_rgb_triplet(v, f"palette[{k}]")
+                if rgb != _resolve_color_rgb(IndexedColor(k), (0, 0, 0)):
+                    new_pal[k] = rgb
 
         if (
             new_scheme == self._host_scheme
@@ -2216,7 +2223,10 @@ class Terminal:
         self._bump_appearance()
         self._generation += 1
         if self._modes.is_set(Mode.COLOR_SCHEME_UPDATES):
+            before_len = len(self._replies)
             self._emit_reply(f"\x1b[?997;{int(self._host_scheme)}n".encode("ascii"))
+            if len(self._replies) > before_len and self._on_reply_queued is not None:
+                self._on_reply_queued()
 
     @property
     def kitty_keyboard_flags(self) -> KittyKeyboardFlags:

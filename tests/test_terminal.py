@@ -1050,6 +1050,14 @@ def test_committed_appearance_sync_hold_set_theme_2031_and_decsnm() -> None:
     assert term.drain_replies() == b"\x1b[?997;2n"
     term.set_theme(palette={1: (210, 10, 20), 2: (10, 180, 30)})
     assert term.drain_replies() == b""
+    # Base xterm256 entries (e.g. index 0 == (0, 0, 0)) canonicalize away as no-ops,
+    # and bool scheme is rejected with TypeError.
+    tok_canon = term.sync_token()
+    term.set_theme(palette={0: (0, 0, 0), 1: (210, 10, 20), 2: (10, 180, 30)})
+    assert term.drain_replies() == b""
+    assert term.changes_since(tok_canon).appearance_changed is False
+    with pytest.raises(TypeError, match="ColorScheme"):
+        term.set_theme(scheme=t.cast("t.Any", True))
 
     # Guest OSC 11 + OSC 4;1 still take precedence until OSC 111 / OSC 104 / RIS!
     assert term.appearance.bg_rgb == (0xAB, 0xCD, 0xEF)
