@@ -8,12 +8,14 @@ import textwrap
 from libvt._grid import raw_width_bits
 from libvt._ucd import (
     WidthRole,
-    char_width,
     display_width,
     sanitize_terminal_text,
+    segment_graphemes,
 )
 from libvt.codec import format_explain
+from libvt.config import Profile
 from libvt.exc import ScreenAssertionError
+from libvt.modes import Mode
 from libvt.terminal import Snapshot, Terminal
 
 
@@ -47,15 +49,56 @@ def _format_row_cells(snap: Snapshot, row_idx: int, width: int) -> str:
     return "".join(parts)
 
 
-def _pad_expected_line(line: str, width: int) -> str:
+def _pad_expected_line(
+    line: str,
+    width: int,
+    *,
+    mode_2027: bool = True,
+    profile: Profile | None = None,
+) -> str:
+    """Pad or clip *line* to *width* display columns under *profile* rules.
+
+    Parameters
+    ----------
+    line : str
+        Expected visible line text prior to box framing.
+    width : int
+        Target display-column width inside the ``│..│`` frame.
+    mode_2027 : bool
+        Whether DEC mode ``?2027`` grapheme clustering is active.
+    profile : Profile | None
+        Optional terminal profile consulted for ``ambiguous_width`` and
+        variation-selector rules.
+
+    Returns
+    -------
+    str
+        Sanitized text padded with spaces (or clipped cleanly on grapheme
+        boundaries) to *width* columns.
+
+    References
+    ----------
+    - `Unicode Standard Annex #11 — East Asian Width
+      <https://www.unicode.org/reports/tr11/>`__
+
+    Examples
+    --------
+    >>> from libvt.config import Profile, UnicodeBehavior
+    >>> from libvt.testing import _pad_expected_line
+    >>> cjk = Profile(unicode=UnicodeBehavior(ambiguous_width=2))
+    >>> _pad_expected_line("AΩX", 4, profile=cjk)
+    'AΩX'
+    >>> _pad_expected_line("AΩX", 4)
+    'AΩX '
+    """
     sanitized = sanitize_terminal_text(line)
     out: list[str] = []
     cols_used = 0
-    for ch in sanitized:
-        cw = char_width(ch)
+    for cluster in segment_graphemes(sanitized):
+        cw = display_width(cluster, mode_2027=mode_2027, profile=profile)
         if cols_used + cw > width:
             break
-        out.append(ch)
+        out.append(cluster)
         cols_used += cw
     if cols_used < width:
         out.append(" " * (width - cols_used))
@@ -177,8 +220,16 @@ def assert_screen(
         return
 
     preview_rows = min(snap.rows, max(len(exp_lines), len(act_lines), 1))
-    max_exp_w = max((display_width(x) for x in exp_lines), default=0)
-    max_act_w = max((display_width(x) for x in act_lines), default=0)
+    prof = target.profile if isinstance(target, Terminal) else snap._profile
+    mode_2027 = Mode.GRAPHEME_CLUSTERING in snap.modes
+    max_exp_w = max(
+        (display_width(x, mode_2027=mode_2027, profile=prof) for x in exp_lines),
+        default=0,
+    )
+    max_act_w = max(
+        (display_width(x, mode_2027=mode_2027, profile=prof) for x in act_lines),
+        default=0,
+    )
     preview_cols = min(snap.cols, max(max_exp_w, max_act_w, 12))
 
     actual_box = format_screen_box(snap, rows=preview_rows, cols=preview_cols)
@@ -186,7 +237,13 @@ def assert_screen(
     exp_box_lines = [f"┌{exp_border}┐"]
     for idx in range(preview_rows):
         line = exp_lines[idx] if idx < len(exp_lines) else ""
-        exp_box_lines.append(f"│{_pad_expected_line(line, preview_cols)}│")
+        padded = _pad_expected_line(
+            line,
+            preview_cols,
+            mode_2027=mode_2027,
+            profile=prof,
+        )
+        exp_box_lines.append(f"│{padded}│")
     exp_box_lines.append(f"└{exp_border}┘")
     _raise_mismatch(target, snap, "\n".join(exp_box_lines), actual_box, cursor)
 
@@ -241,6 +298,10 @@ def assert_screen_box(
         msg = f"expected box bottom border {expected_bottom!r}, got {bottom!r}"
         raise ValueError(msg)
 
+    snap = target.snapshot() if isinstance(target, Terminal) else target
+    prof = target.profile if isinstance(target, Terminal) else snap._profile
+    mode_2027 = Mode.GRAPHEME_CLUSTERING in snap.modes
+
     norm_lines = [top]
     for r_idx, raw_row in enumerate(raw_lines[1:-1]):
         if not raw_row.startswith("│"):
@@ -255,7 +316,7 @@ def assert_screen_box(
         else:
             msg = f"box row {r_idx} must end with '│' or '│W': {raw_row!r}"
             raise ValueError(msg)
-        row_w = display_width(body)
+        row_w = display_width(body, mode_2027=mode_2027, profile=prof)
         if row_w != box_cols:
             msg = (
                 f"box row {r_idx} display width {row_w} != border width "
@@ -266,7 +327,6 @@ def assert_screen_box(
     norm_lines.append(bottom)
     expected_box = "\n".join(norm_lines)
 
-    snap = target.snapshot() if isinstance(target, Terminal) else target
     actual_box = format_screen_box(snap)
     cursor_ok = cursor is None or (snap.cursor.row, snap.cursor.col) == cursor
     if actual_box == expected_box and cursor_ok:

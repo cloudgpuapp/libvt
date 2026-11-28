@@ -559,6 +559,7 @@ def _make_snapshot(
     placements: tuple[ImagePlacement, ...] = (),
     scrolled_total: int | None = None,
     evicted_total: int | None = None,
+    profile: Profile = DEFAULT_PROFILE,
 ) -> Snapshot:
     snap = object.__new__(Snapshot)
     object.__setattr__(snap, "_frozen", False)
@@ -566,6 +567,7 @@ def _make_snapshot(
     hist_obj = _FrozenHistory.from_sequence(history)
     snap._history = hist_obj
     snap._cols = cols
+    snap._profile = profile
     eff_scrolled = (
         (0 if active_is_alt else len(hist_obj))
         if scrolled_total is None
@@ -633,6 +635,7 @@ class Snapshot:
         "_evicted_total",
         "_frozen",
         "_history",
+        "_profile",
         "_rows",
         "_scrolled_total",
         "active_is_alt",
@@ -653,6 +656,7 @@ class Snapshot:
     _evicted_total: int
     _frozen: bool
     _history: _FrozenHistory
+    _profile: Profile
     _rows: tuple[_Row, ...]
     _scrolled_total: int
     active_is_alt: bool
@@ -1758,6 +1762,7 @@ class Terminal:
             placements=scr.placements,
             scrolled_total=scr._scrolled_total,
             evicted_total=scr._evicted_total,
+            profile=self._profile,
         )
 
     def _live_sync_token(
