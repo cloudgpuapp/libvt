@@ -270,4 +270,5 @@ asyncio_default_fixture_loop_scope = "function"
 xfail_strict = true
 markers = [
   "integration: integration tests (require optional system utilities)",
+  "ghostty: differential tests against compiled libghostty-vt 1.0 shared library",
 ]
