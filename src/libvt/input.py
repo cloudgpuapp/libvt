@@ -275,6 +275,183 @@ _KITTY_SPECIAL_CP: dict[str, int] = {
     "backspace": 127,
 }
 
+# (numeric_text, ss3_final, kitty_functional_cp)
+_KEYPAD_MAP: dict[str, tuple[str, str, int]] = {
+    "kp_0": ("0", "p", 57399),
+    "kp_1": ("1", "q", 57400),
+    "kp_2": ("2", "r", 57401),
+    "kp_3": ("3", "s", 57402),
+    "kp_4": ("4", "t", 57403),
+    "kp_5": ("5", "u", 57404),
+    "kp_6": ("6", "v", 57405),
+    "kp_7": ("7", "w", 57406),
+    "kp_8": ("8", "x", 57407),
+    "kp_9": ("9", "y", 57408),
+    "kp_decimal": (".", "n", 57409),
+    "kp_divide": ("/", "o", 57410),
+    "kp_multiply": ("*", "j", 57411),
+    "kp_subtract": ("-", "m", 57412),
+    "kp_add": ("+", "k", 57413),
+    "kp_enter": ("\r", "M", 57414),
+    "kp_equal": ("=", "X", 57415),
+    "kp_separator": (",", "l", 57416),
+}
+
+
+class MouseTracker:
+    """Session-scoped mouse drag cell filter for DEC mode ``?1002``.
+
+    Tracks the most recently reported button-drag ``(row, col)`` cell on an
+    interactive session so repeated ``MOVE`` events within the same character
+    cell are suppressed while keeping :meth:`~libvt.terminal.Terminal.encode`
+    stateless.
+
+    References
+    ----------
+    - `xterm Control Sequences — Button-Event Tracking (?1002)
+      <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+    - `ghostty-org/ghostty src/terminal/modes.zig (v1.4.0)
+      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L385-L393>`__
+    - `tmux/tmux input.c (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/input.c#L1956-L1970>`__
+
+    Examples
+    --------
+    >>> from libvt.input import MouseAction, MouseButton, MouseEvent, MouseTracker
+    >>> from libvt.modes import Mode, ModeState
+    >>> modes = ModeState()
+    >>> modes.set_mode(Mode.MOUSE_BUTTON_EVENT, enabled=True)
+    >>> tracker = MouseTracker()
+    >>> tracker.filter_event(
+    ...     MouseEvent(MouseButton.LEFT, MouseAction.PRESS, 1, 2),
+    ...     modes=modes,
+    ... ) is not None
+    True
+    >>> tracker.filter_event(
+    ...     MouseEvent(MouseButton.LEFT, MouseAction.MOVE, 1, 2),
+    ...     modes=modes,
+    ... ) is None
+    True
+    """
+
+    __slots__ = ("_last_motion_cell",)
+
+    def __init__(self) -> None:
+        """Initialize an empty drag-motion tracker with no prior cell recorded.
+
+        Examples
+        --------
+        >>> from libvt.input import MouseTracker
+        >>> MouseTracker() is not None
+        True
+        """
+        self._last_motion_cell: tuple[int, int] | None = None
+
+    def reset(self) -> None:
+        """Clear remembered drag-motion cell coordinates.
+
+        Examples
+        --------
+        >>> from libvt.input import MouseAction, MouseButton, MouseEvent, MouseTracker
+        >>> from libvt.modes import Mode, ModeState
+        >>> modes = ModeState()
+        >>> modes.set_mode(Mode.MOUSE_BUTTON_EVENT, enabled=True)
+        >>> tracker = MouseTracker()
+        >>> _ = tracker.filter_event(
+        ...     MouseEvent(MouseButton.LEFT, MouseAction.PRESS, 3, 4),
+        ...     modes=modes,
+        ... )
+        >>> tracker.reset()
+        >>> tracker.filter_event(
+        ...     MouseEvent(MouseButton.LEFT, MouseAction.MOVE, 3, 4),
+        ...     modes=modes,
+        ... ) is not None
+        True
+        """
+        self._last_motion_cell = None
+
+    def filter_event(
+        self,
+        event: MouseEvent,
+        *,
+        modes: ModeState,
+    ) -> MouseEvent | None:
+        """Return *event* to encode, or ``None`` when ``?1002`` deduplicates it.
+
+        Under ``?1002`` (:attr:`~libvt.modes.Mode.MOUSE_BUTTON_EVENT`) without
+        ``?1003`` (:attr:`~libvt.modes.Mode.MOUSE_ANY_EVENT`) or ``?1016``
+        pixel motion, repeated ``MOVE`` events inside the last reported
+        ``(row, col)`` cell are suppressed; ``PRESS`` and ``RELEASE`` always
+        pass through.
+
+        Parameters
+        ----------
+        event : MouseEvent
+            Candidate mouse pointer event with zero-based ``(row, col)``.
+        modes : ModeState
+            Active terminal mode flags consulted for ``?1002`` / ``?1003`` /
+            ``?1016``.
+
+        Returns
+        -------
+        MouseEvent | None
+            *event* when outbound reporting should proceed, or ``None`` when
+            suppressed as a duplicate same-cell drag motion.
+
+        References
+        ----------
+        - `xterm Control Sequences — Button-Event Tracking (?1002)
+          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+        - `ghostty-org/ghostty src/terminal/modes.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L385-L393>`__
+
+        Examples
+        --------
+        >>> from libvt.input import MouseAction, MouseButton, MouseEvent, MouseTracker
+        >>> from libvt.modes import Mode, ModeState
+        >>> modes = ModeState()
+        >>> modes.set_mode(Mode.MOUSE_BUTTON_EVENT, enabled=True)
+        >>> tracker = MouseTracker()
+        >>> _ = tracker.filter_event(
+        ...     MouseEvent(MouseButton.LEFT, MouseAction.PRESS, 0, 0),
+        ...     modes=modes,
+        ... )
+        >>> tracker.filter_event(
+        ...     MouseEvent(MouseButton.LEFT, MouseAction.MOVE, 0, 0),
+        ...     modes=modes,
+        ... ) is None
+        True
+        >>> tracker.filter_event(
+        ...     MouseEvent(MouseButton.LEFT, MouseAction.MOVE, 0, 1),
+        ...     modes=modes,
+        ... ).col
+        1
+        """
+        if event.action == MouseAction.RELEASE:
+            self._last_motion_cell = None
+            return event
+        cell = (max(0, event.row), max(0, event.col))
+        if event.action == MouseAction.PRESS:
+            if event.button not in (
+                MouseButton.NONE,
+                MouseButton.WHEEL_UP,
+                MouseButton.WHEEL_DOWN,
+            ):
+                self._last_motion_cell = cell
+            return event
+        if (
+            modes.is_set(Mode.MOUSE_BUTTON_EVENT)
+            and not modes.is_set(Mode.MOUSE_ANY_EVENT)
+            and not modes.is_set(Mode.MOUSE_SGR_PIXELS)
+            and event.button != MouseButton.NONE
+        ):
+            if self._last_motion_cell == cell:
+                return None
+            self._last_motion_cell = cell
+        else:
+            self._last_motion_cell = None
+        return event
+
 
 def is_safe_paste(text: str, *, bracketed: bool = True) -> bool:
     """Return ``True`` when *text* contains no escape or injection control bytes."""
@@ -358,8 +535,49 @@ def _encode_key(
     kitty_flags: KittyKeyboardFlags,
     modify_other_keys: int = 0,
 ) -> bytes:
+    r"""Encode a keyboard *event* respecting DEC modes, ``XTMODKEYS``, and ``CSI u``.
+
+    Honors ``?8`` (``DECARM`` auto-repeat suppression outside Kitty
+    ``REPORT_EVENT_TYPES``), ``?66`` (``DECNKM`` application keypad ``SS3``
+    encoding), and ``?67`` (``DECBKM`` backarrow ``0x08`` vs ``0x7F``).
+
+    References
+    ----------
+    - `DEC VT330/VT340 Programmer Reference Manual — DECBKM (?67)
+      <https://vt100.net/dec/ek-vt3xx-tp-002.pdf>`__
+    - `Kitty Keyboard Protocol Specification
+      <https://sw.kovidgoyal.net/kitty/keyboard-protocol/>`__
+    - `ghostty-org/ghostty src/terminal/modes.zig (v1.4.0)
+      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L371-L383>`__
+
+    Examples
+    --------
+    >>> from libvt.input import KeyAction, KeyEvent, KittyKeyboardFlags, _encode_key
+    >>> from libvt.modes import Mode, ModeState
+    >>> modes = ModeState()
+    >>> modes.set_mode(Mode.AUTO_REPEAT, enabled=False)
+    >>> _encode_key(
+    ...     KeyEvent("a", action=KeyAction.REPEAT),
+    ...     modes=modes,
+    ...     kitty_flags=KittyKeyboardFlags.NONE,
+    ... )
+    b''
+    >>> modes.set_mode(Mode.APPLICATION_KEYPAD, enabled=True)
+    >>> _encode_key(
+    ...     KeyEvent("kp_enter"),
+    ...     modes=modes,
+    ...     kitty_flags=KittyKeyboardFlags.NONE,
+    ... )
+    b'\x1bOM'
+    """
     report_events = bool(kitty_flags & KittyKeyboardFlags.REPORT_EVENT_TYPES)
     if event.action == KeyAction.RELEASE and not report_events:
+        return b""
+    if (
+        event.action == KeyAction.REPEAT
+        and not report_events
+        and not modes.is_set(Mode.AUTO_REPEAT)
+    ):
         return b""
 
     mod_param = int(event.modifiers) + 1
@@ -402,6 +620,20 @@ def _encode_key(
     report_all = bool(kitty_flags & KittyKeyboardFlags.REPORT_ALL_KEYS)
     use_xtmod = kitty_flags == KittyKeyboardFlags.NONE and modify_other_keys in (1, 2)
 
+    # Keypad keys (DECNKM ?66 / ESC = / ESC >)
+    if k_low in _KEYPAD_MAP:
+        num_txt, ss3_fin, kp_cp = _KEYPAD_MAP[k_low]
+        if report_all or disambig:
+            if mod_param == 1 and not ev_suffix:
+                return f"\x1b[{kp_cp}u".encode("ascii")
+            return f"\x1b[{kp_cp};{mod_param}{ev_suffix}u".encode("ascii")
+        if modes.is_set(Mode.APPLICATION_KEYPAD):
+            if mod_param == 1:
+                return f"\x1bO{ss3_fin}".encode("ascii")
+            return f"\x1bO{mod_param}{ss3_fin}".encode("ascii")
+        raw_kp = num_txt.encode("ascii")
+        return (b"\x1b" + raw_kp) if (event.modifiers & KeyMod.ALT) else raw_kp
+
     # Named C0 keys (escape, enter, tab, backspace)
     if k_low in _KITTY_SPECIAL_CP:
         cp = _KITTY_SPECIAL_CP[k_low]
@@ -416,6 +648,11 @@ def _encode_key(
             if mod_param == 1 and not ev_suffix:
                 return f"\x1b[{cp}u".encode("ascii")
             return f"\x1b[{cp};{mod_param}{ev_suffix}u".encode("ascii")
+        legacy_cp = (
+            (0x08 if modes.is_set(Mode.BACKARROW_IS_BS) else 0x7F)
+            if k_low == "backspace"
+            else cp
+        )
         if (
             use_xtmod
             and event.modifiers != KeyMod.NONE
@@ -427,10 +664,10 @@ def _encode_key(
                 )
             )
         ):
-            return f"\x1b[27;{mod_param};{cp}~".encode("ascii")
+            return f"\x1b[27;{mod_param};{legacy_cp}~".encode("ascii")
         if k_low == "tab" and (event.modifiers & KeyMod.SHIFT):
             return b"\x1b[Z"
-        raw = bytes([cp])
+        raw = bytes([legacy_cp])
         return (b"\x1b" + raw) if (event.modifiers & KeyMod.ALT) else raw
 
     if len(k) != 1:
@@ -667,6 +904,7 @@ __all__ = [
     "MouseAction",
     "MouseButton",
     "MouseEvent",
+    "MouseTracker",
     "PasteEvent",
     "encode_input",
     "encode_paste",

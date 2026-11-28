@@ -153,6 +153,10 @@ class ScreenBehavior:
         When ``True``, DEC mode ``?69`` (``DECLRMM``) enables ``DECSLRM``
         horizontal margins on ``CSI Pl ; Pr s``; when ``False``, ``?69`` is
         unrecognized and ``CSI ... s`` executes ``SCOSC``.
+    xtsave_enabled : bool
+        When ``True``, ``XTSAVE`` (``CSI ? Pm s``) and ``XTRESTORE``
+        (``CSI ? Pm r``) save and restore DEC private modes (default ``True``;
+        ``False`` inside ``tmux`` panes).
     separate_alt_save_cursor : bool
         When ``True``, ``DECSC`` / ``SCOSC`` uses an independent cursor save
         slot rather than sharing primary-screen state with ``?1049`` (and
@@ -188,6 +192,7 @@ class ScreenBehavior:
     default_g1_charset: Charset = "B"
     decstr_enabled: bool = True
     declrmm_enabled: bool = True
+    xtsave_enabled: bool = True
     separate_alt_save_cursor: bool = False
     ris_alt_screen: RisAltScreenBehavior = RisAltScreenBehavior.EXIT_TO_PRIMARY
     allow_esc_k_title: bool = False

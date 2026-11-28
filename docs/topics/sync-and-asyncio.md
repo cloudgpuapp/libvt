@@ -49,10 +49,12 @@ batch.
 ## Asyncio streams and POSIX PTYs
 
 {class}`~libvt.aio.AsyncTerminalStream` feeds an {class}`asyncio.StreamReader`
-into a terminal and can write terminal replies back to a stream.
+into a terminal and drives outbound input over an optional writer.
 {func}`~libvt.aio.open_pty` starts a child process in a POSIX PTY and yields a
 {class}`~libvt.aio.PtySession` (Linux, macOS, and BSD; raises
-{exc}`NotImplementedError` on Windows).
+{exc}`NotImplementedError` on Windows). Both satisfy the structural
+{class}`~libvt.aio.AsyncSession` protocol (`terminal`, `eof`, `send`,
+`send_event`, `send_key`, `paste`, `drain`, `wait_for`, `aclose`).
 
 ### Waiting for screen state
 

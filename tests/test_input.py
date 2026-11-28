@@ -9,12 +9,14 @@ from libvt.config import ClipboardReadPolicy, Policy
 from libvt.exc import UnsafePasteError
 from libvt.input import (
     FocusEvent,
+    KeyAction,
     KeyEvent,
     KeyMod,
     KittyKeyboardFlags,
     MouseAction,
     MouseButton,
     MouseEvent,
+    MouseTracker,
     PasteEvent,
 )
 
@@ -217,3 +219,95 @@ def test_xtmodkeys_alternate_scroll_1007_and_sgr_pixel_1016() -> None:
     strict_t.feed(b"\x1b[?1016$p\x1b[?1000;1006;1016h")
     assert strict_t.drain_replies() == b"\x1b[?1016;0$y"
     assert strict_t.encode(auto_px) == b"\x1b[<0;4;3M"
+
+
+def test_xtsave_xtrestore_decarm_8_decnkm_66_decbkm_67_and_mouse_tracker() -> None:
+    """``XTSAVE``/``XTRESTORE``, ``?8``/``?66``/``?67``, and ``MouseTracker``."""
+    term = libvt.Terminal(rows=4, cols=16, policy=Policy(strict=True))
+
+    # ?8 (AUTO_REPEAT) default-enabled; ?8l drops repeats unless Kitty event types on.
+    rep_a = KeyEvent(key="a", action=KeyAction.REPEAT)
+    assert term.modes.is_set(libvt.Mode.AUTO_REPEAT) is True
+    assert term.encode(rep_a) == b"a"
+    term.feed(b"\x1b[?8l")
+    assert term.encode(rep_a) == b""
+    term.feed(b"\x1b[>3u")
+    assert term.encode(rep_a) == b"\x1b[97;1:2u"
+    term.feed(b"\x1b[<1u\x1b[?8h")
+    assert term.encode(rep_a) == b"a"
+
+    # ?66 (APPLICATION_KEYPAD) via ESC = / ESC > and ?66h / ?66l.
+    assert term.encode(KeyEvent(key="kp_5")) == b"5"
+    assert term.encode(KeyEvent(key="kp_enter")) == b"\r"
+    term.feed(b"\x1b=")
+    assert term.modes.is_set(libvt.Mode.APPLICATION_KEYPAD) is True
+    assert term.encode(KeyEvent(key="kp_5")) == b"\x1bOu"
+    assert term.encode(KeyEvent(key="kp_enter")) == b"\x1bOM"
+    term.feed(b"\x1b>")
+    assert term.modes.is_set(libvt.Mode.APPLICATION_KEYPAD) is False
+    assert term.encode(KeyEvent(key="kp_5")) == b"5"
+
+    # ?67 (BACKARROW_IS_BS): ?67l -> 0x7f, ?67h -> 0x08 (Kitty CSI u stays 127u).
+    assert term.encode(KeyEvent.parse("backspace")) == b"\x7f"
+    term.feed(b"\x1b[?67h")
+    assert term.encode(KeyEvent.parse("backspace")) == b"\x08"
+    assert term.encode(KeyEvent.parse("alt+backspace")) == b"\x1b\x08"
+    term.feed(b"\x1b[>8u")
+    assert term.encode(KeyEvent.parse("backspace")) == b"\x1b[127u"
+    term.feed(b"\x1b[<1u")
+
+    # XTSAVE (CSI ? Pm s) & XTRESTORE (CSI ? Pm r) across ?25, ?66, ?67, ?2004, ?1049.
+    term.feed(b"PRIM\x1b[?25;66;67;2004;1049s")
+    term.feed(b"\x1b[?25l\x1b[?66h\x1b[?67l\x1b[?2004h\x1b[?1049hALT")
+    assert term.screens.active_is_alt is True
+    assert term.cursor.visible is False
+    assert term.modes.is_set(libvt.Mode.APPLICATION_KEYPAD) is True
+    assert term.modes.is_set(libvt.Mode.BACKARROW_IS_BS) is False
+    term.feed(b"\x1b[?25;66;67;2004;1049r")
+    assert term.screens.active_is_alt is False
+    assert term.text == "PRIM"
+    assert term.cursor.visible is True
+    assert term.modes.is_set(libvt.Mode.APPLICATION_KEYPAD) is False
+    assert term.modes.is_set(libvt.Mode.BACKARROW_IS_BS) is True
+    assert term.modes.is_set(libvt.Mode.BRACKETED_PASTE) is False
+
+    # Empty-param CSI ? s / CSI ? r saves and restores all supported private modes.
+    term.feed(b"\x1b[?s\x1b[?8l\x1b[?2004h\x1b[?r")
+    assert term.modes.is_set(libvt.Mode.AUTO_REPEAT) is True
+    assert term.modes.is_set(libvt.Mode.BRACKETED_PASTE) is False
+
+    # MouseTracker deduplicates same-cell ?1002 drags while Terminal.encode stays pure.
+    term.feed(b"\x1b[?1002;1006h")
+    tracker = MouseTracker()
+    press = MouseEvent(button=MouseButton.LEFT, action=MouseAction.PRESS, row=1, col=2)
+    drag_same = MouseEvent(
+        button=MouseButton.LEFT,
+        action=MouseAction.MOVE,
+        row=1,
+        col=2,
+    )
+    drag_next = MouseEvent(
+        button=MouseButton.LEFT,
+        action=MouseAction.MOVE,
+        row=1,
+        col=3,
+    )
+    release = MouseEvent(
+        button=MouseButton.LEFT,
+        action=MouseAction.RELEASE,
+        row=1,
+        col=3,
+    )
+    # Pure Terminal.encode never mutates drag state on repeated calls:
+    assert term.encode(drag_same) == b"\x1b[<32;3;2M"
+    assert term.encode(drag_same) == b"\x1b[<32;3;2M"
+
+    assert tracker.filter_event(press, modes=term.modes) == press
+    assert tracker.filter_event(drag_same, modes=term.modes) is None
+    assert tracker.filter_event(drag_next, modes=term.modes) == drag_next
+    assert tracker.filter_event(drag_next, modes=term.modes) is None
+    assert tracker.filter_event(release, modes=term.modes) == release
+    # Under ?1003 any-event tracking, same-cell motion is not suppressed:
+    term.feed(b"\x1b[?1003h")
+    assert tracker.filter_event(drag_next, modes=term.modes) == drag_next
+    assert tracker.filter_event(drag_next, modes=term.modes) == drag_next
