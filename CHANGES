@@ -11,7 +11,8 @@ _Notes on the upcoming release will go here._
 #### Decoupled `libvt.contrib.tmux` submodules and core `tmux` removal (#39)
 
 `libvt.tmux`, `Terminal.from_tmux_capture()`, `Snapshot.from_tmux_capture()`,
-`Profile.tmux()`, `TMUX_PROFILE`, and `TMUX_CAPTURE_POLICY` move into
+`Profile.tmux()`, {data}`~libvt.contrib.tmux.profile.TMUX_PROFILE`, and
+{data}`~libvt.contrib.tmux.profile.TMUX_CAPTURE_POLICY` move into
 decoupled {mod}`libvt.contrib.tmux` submodules
 ({mod}`libvt.contrib.tmux.profile`, {mod}`libvt.contrib.tmux.capture`, and
 {mod}`libvt.contrib.tmux.control`) with {func}`~libvt.contrib.tmux.profile.tmux_profile`

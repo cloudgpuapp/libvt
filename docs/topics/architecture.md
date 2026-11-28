@@ -15,7 +15,7 @@ bytes. The caller provides incoming data, retrieves queued replies with
 write the transport (a sans-I/O boundary).
 
 Importing `libvt` loads core emulation, input, and formatting modules while
-keeping optional integrations under `libvt.contrib`. {mod}`libvt.aio`,
+keeping peer integrations under {mod}`libvt.contrib`. {mod}`libvt.aio`,
 {mod}`libvt.testing`, and {mod}`libvt.pytest_plugin` are imported separately
 when used, and POSIX `pty` / `termios` modules are loaded inside
 {func}`~libvt.aio.open_pty`.

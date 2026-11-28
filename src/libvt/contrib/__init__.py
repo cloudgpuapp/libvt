@@ -1,4 +1,4 @@
-"""Optional terminal multiplexer and ecosystem integrations."""
+"""Peer terminal multiplexer and ecosystem integrations."""
 
 from __future__ import annotations
 
