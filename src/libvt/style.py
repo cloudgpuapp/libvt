@@ -5,6 +5,8 @@ from __future__ import annotations
 import enum
 from dataclasses import dataclass
 
+from libvt.config import ColorScheme
+
 
 class AnsiColor(enum.IntEnum):
     """Standard and bright ECMA-48 / aixterm 16-color palette indices."""
@@ -195,9 +197,61 @@ def _resolve_color_rgb(
     return (gray, gray, gray)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Appearance:
+    """Immutable terminal theme, dynamic colors, and palette overrides.
+
+    Attributes
+    ----------
+    scheme : ColorScheme
+        Active color-scheme preference (``DARK`` or ``LIGHT``).
+    fg_rgb : tuple[int, int, int]
+        Effective default foreground 8-bit ``(r, g, b)`` color.
+    bg_rgb : tuple[int, int, int]
+        Effective default background 8-bit ``(r, g, b)`` color.
+    cursor_rgb : tuple[int, int, int]
+        Effective cursor 8-bit ``(r, g, b)`` color.
+    palette_overrides : tuple[tuple[int, tuple[int, int, int]], ...]
+        Sorted ``(index, (r, g, b))`` overrides diverging from the base
+        256-color xterm palette.
+    reverse_video : bool
+        ``True`` when DEC mode ``?5`` (:attr:`~libvt.modes.Mode.DECSCNM`)
+        inverts screen foreground and background colors.
+    """
+
+    scheme: ColorScheme = ColorScheme.DARK
+    fg_rgb: tuple[int, int, int] = (0xE5, 0xE5, 0xE5)
+    bg_rgb: tuple[int, int, int] = (0x1E, 0x1E, 0x1E)
+    cursor_rgb: tuple[int, int, int] = (0xE5, 0xE5, 0xE5)
+    palette_overrides: tuple[tuple[int, tuple[int, int, int]], ...] = ()
+    reverse_video: bool = False
+
+    def resolve_rgb(
+        self,
+        color: Color,
+        *,
+        default_rgb: tuple[int, int, int],
+    ) -> tuple[int, int, int]:
+        """Resolve *color* to 8-bit ``(r, g, b)`` using :attr:`palette_overrides`."""
+        if color is None:
+            return default_rgb
+        if isinstance(color, RgbColor):
+            return (color.r, color.g, color.b)
+        idx = int(color) if isinstance(color, AnsiColor) else color.index
+        for ov_idx, ov_rgb in self.palette_overrides:
+            if ov_idx == idx:
+                return ov_rgb
+        return _resolve_color_rgb(color, default_rgb)
+
+
+DEFAULT_APPEARANCE: Appearance = Appearance()
+
+
 __all__ = [
+    "DEFAULT_APPEARANCE",
     "DEFAULT_STYLE",
     "AnsiColor",
+    "Appearance",
     "Color",
     "Hyperlink",
     "IndexedColor",

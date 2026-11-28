@@ -9,8 +9,10 @@ Terminal applications wrap screen redraws in DEC private mode `?2026`
 
 During a synchronized redraw,
 {attr}`term.committed <libvt.terminal.Terminal.committed>` retains the previous
-frame. {meth}`term.snapshot() <libvt.terminal.Terminal.snapshot>` exposes the
-screen as it changes:
+frame (including {attr}`Snapshot.appearance <libvt.terminal.Snapshot.appearance>`
+across `OSC 4` / `OSC 10`–`12` color updates and `?5` reverse video).
+{meth}`term.snapshot() <libvt.terminal.Terminal.snapshot>` exposes the screen
+as it changes:
 
 ```python
 >>> import libvt

@@ -49,6 +49,7 @@ from libvt.config import (
     DEFAULT_PROFILE,
     Charset,
     ClipboardReadPolicy,
+    ColorScheme,
     Limits,
     Policy,
     Profile,
@@ -118,8 +119,10 @@ from libvt.screen import (
 )
 from libvt.status import ProgramStatus, ProgramStatusStore
 from libvt.style import (
+    DEFAULT_APPEARANCE,
     DEFAULT_STYLE,
     AnsiColor,
+    Appearance,
     Color,
     Hyperlink,
     IndexedColor,
@@ -230,6 +233,7 @@ class _SyncState:
     cwd_uri: str = ""
     aux_revision: int = 0
     graphics_revision: int = 0
+    appearance_revision: int = 0
 
 
 def _make_sync_token(state: _SyncState) -> SyncToken:
@@ -332,6 +336,9 @@ class ScreenDelta:
         ``True`` when ``title`` or ``cwd`` changed.
     graphics_changed : bool
         ``True`` when ``SIXEL`` or Kitty placements mutated.
+    appearance_changed : bool
+        ``True`` when :attr:`Snapshot.appearance` (theme scheme, default RGBs,
+        ``OSC 4`` palette overrides, or ``?5`` reverse video) changed.
     snapshot : Snapshot
         Immutable target :class:`Snapshot` corresponding to :attr:`token`.
     """
@@ -349,6 +356,7 @@ class ScreenDelta:
     metadata_changed: bool
     graphics_changed: bool
     snapshot: Snapshot
+    appearance_changed: bool = False
 
     @property
     def full_resync(self) -> bool:
@@ -369,6 +377,7 @@ class ScreenDelta:
             or self.modes_changed
             or self.metadata_changed
             or self.graphics_changed
+            or self.appearance_changed
         )
 
     def apply_lines(self, history: list[str], viewport: list[str]) -> None:
@@ -558,6 +567,7 @@ def _make_snapshot(
     program_status: ProgramStatus | None,
     program_statuses: collections.abc.Mapping[str, ProgramStatus],
     generation: int,
+    appearance: Appearance = DEFAULT_APPEARANCE,
     images: collections.abc.Mapping[int, ImageMeta] | None = None,
     placements: tuple[ImagePlacement, ...] = (),
     scrolled_total: int | None = None,
@@ -592,6 +602,7 @@ def _make_snapshot(
     snap.program_status = program_status
     snap.program_statuses = types.MappingProxyType(dict(program_statuses))
     snap.generation = generation
+    snap.appearance = appearance
     snap.images = types.MappingProxyType(dict(images) if images is not None else {})
     snap.placements = placements
     object.__setattr__(snap, "_frozen", True)
@@ -627,6 +638,9 @@ class Snapshot:
         Read-only mapping of active ``OSC 7501`` task records keyed by ``id``.
     generation : int
         Terminal mutation generation when this snapshot was captured.
+    appearance : Appearance
+        Committed theme scheme, default RGBs, palette overrides, and ``?5``
+        reverse-video state.
     images : collections.abc.Mapping[int, ImageMeta]
         Read-only mapping of stored ``SIXEL`` / Kitty :class:`ImageMeta` items.
     placements : tuple[ImagePlacement, ...]
@@ -642,6 +656,7 @@ class Snapshot:
         "_rows",
         "_scrolled_total",
         "active_is_alt",
+        "appearance",
         "cursor",
         "cwd",
         "cwd_uri",
@@ -663,6 +678,7 @@ class Snapshot:
     _rows: tuple[_Row, ...]
     _scrolled_total: int
     active_is_alt: bool
+    appearance: Appearance
     cursor: Cursor
     cwd: str
     cwd_uri: str
@@ -845,6 +861,17 @@ class Snapshot:
             "cwd": self.cwd,
             "cwd_uri": self.cwd_uri,
             "active_is_alt": self.active_is_alt,
+            "appearance": {
+                "scheme": self.appearance.scheme.name.lower(),
+                "fg_rgb": list(self.appearance.fg_rgb),
+                "bg_rgb": list(self.appearance.bg_rgb),
+                "cursor_rgb": list(self.appearance.cursor_rgb),
+                "palette_overrides": {
+                    str(idx): list(rgb)
+                    for idx, rgb in self.appearance.palette_overrides
+                },
+                "reverse_video": self.appearance.reverse_video,
+            },
             "modes": sorted(m.name for m in self.modes if m.name is not None),
             "program_status": (
                 {
@@ -975,6 +1002,15 @@ class Formatter:
                 out.append(f"\x1b[?{code}h")
         if Mode.GRAPHEME_CLUSTERING not in export_modes:
             out.append("\x1b[?2027l")
+        app = snapshot.appearance
+        for ov_idx, ov_rgb in app.palette_overrides:
+            out.append(f"\x1b]4;{ov_idx};{_format_osc_rgb(ov_rgb)}\x1b\\")
+        if app.fg_rgb != self.profile.queries.fg_rgb:
+            out.append(f"\x1b]10;{_format_osc_rgb(app.fg_rgb)}\x1b\\")
+        if app.bg_rgb != self.profile.queries.bg_rgb:
+            out.append(f"\x1b]11;{_format_osc_rgb(app.bg_rgb)}\x1b\\")
+        if app.cursor_rgb != self.profile.queries.cursor_rgb:
+            out.append(f"\x1b]12;{_format_osc_rgb(app.cursor_rgb)}\x1b\\")
         cur_style = DEFAULT_STYLE
         cur_link: Hyperlink | None = None
         cols = snapshot.cols
@@ -1099,10 +1135,23 @@ class Formatter:
         return "".join(out)
 
     def _render_html(self, snapshot: Snapshot) -> str:
-        lines: list[str] = ['<pre class="libvt-screen">']
+        app = snapshot.appearance
+        def_fg = app.fg_rgb
+        def_bg = app.bg_rgb
+        if app.reverse_video or (def_fg, def_bg) != (
+            self.profile.queries.fg_rgb,
+            self.profile.queries.bg_rgb,
+        ):
+            scr_fg, scr_bg = (def_bg, def_fg) if app.reverse_video else (def_fg, def_bg)
+            pre_tag = (
+                '<pre class="libvt-screen" '
+                f'style="color:rgb({scr_fg[0]},{scr_fg[1]},{scr_fg[2]});'
+                f'background-color:rgb({scr_bg[0]},{scr_bg[1]},{scr_bg[2]})">'
+            )
+        else:
+            pre_tag = '<pre class="libvt-screen">'
+        lines: list[str] = [pre_tag]
         allow_unsafe = self.policy.allow_unsafe_uris
-        def_fg = self.profile.queries.fg_rgb
-        def_bg = self.profile.queries.bg_rgb
         ul_styles = {
             UnderlineStyle.DOUBLE: "double",
             UnderlineStyle.CURLY: "wavy",
@@ -1124,17 +1173,30 @@ class Formatter:
                     css.append("font-style:italic")
                 if style.hidden:
                     css.append("visibility:hidden")
-                if style.reverse:
-                    fg_r, fg_g, fg_b = _resolve_color_rgb(style.bg, def_bg)
-                    bg_r, bg_g, bg_b = _resolve_color_rgb(style.fg, def_fg)
+                eff_reverse = style.reverse ^ app.reverse_video
+                if eff_reverse:
+                    fg_r, fg_g, fg_b = app.resolve_rgb(
+                        style.bg,
+                        default_rgb=def_bg,
+                    )
+                    bg_r, bg_g, bg_b = app.resolve_rgb(
+                        style.fg,
+                        default_rgb=def_fg,
+                    )
                     css.append(f"color:rgb({fg_r},{fg_g},{fg_b})")
                     css.append(f"background-color:rgb({bg_r},{bg_g},{bg_b})")
                 else:
                     if style.fg is not None:
-                        fg_r, fg_g, fg_b = _resolve_color_rgb(style.fg, def_fg)
+                        fg_r, fg_g, fg_b = app.resolve_rgb(
+                            style.fg,
+                            default_rgb=def_fg,
+                        )
                         css.append(f"color:rgb({fg_r},{fg_g},{fg_b})")
                     if style.bg is not None:
-                        bg_r, bg_g, bg_b = _resolve_color_rgb(style.bg, def_bg)
+                        bg_r, bg_g, bg_b = app.resolve_rgb(
+                            style.bg,
+                            default_rgb=def_bg,
+                        )
                         css.append(f"background-color:rgb({bg_r},{bg_g},{bg_b})")
                 dec_lines: list[str] = []
                 if style.underline != UnderlineStyle.NONE:
@@ -1149,7 +1211,10 @@ class Formatter:
                 if ul_css is not None:
                     css.append(f"text-decoration-style:{ul_css}")
                 if style.underline_color is not None:
-                    ur, ug, ub = _resolve_color_rgb(style.underline_color, def_fg)
+                    ur, ug, ub = app.resolve_rgb(
+                        style.underline_color,
+                        default_rgb=def_fg,
+                    )
                     css.append(f"text-decoration-color:rgb({ur},{ug},{ub})")
                 span = (
                     f'<span style="{";".join(css)}">{escaped}</span>'
@@ -1635,6 +1700,8 @@ class Terminal:
         self._committed_generation: int = 0
         self._epoch: int = 0
         self._aux_revision: int = 0
+        self._appearance_revision: int = 0
+        self._cached_appearance: Appearance | None = None
         self._sync_generation: int = 0
         self._sync_hold_pending: bool = False
         self._cached_snapshot: Snapshot | None = None
@@ -1696,10 +1763,15 @@ class Terminal:
         self._title: str = ""
         self._icon_title: str = ""
         self._window_name: str = ""
-        self._fg_rgb: tuple[int, int, int] = profile.queries.fg_rgb
-        self._bg_rgb: tuple[int, int, int] = profile.queries.bg_rgb
-        self._cursor_rgb: tuple[int, int, int] = profile.queries.cursor_rgb
-        self._palette_overrides: dict[int, tuple[int, int, int]] = {}
+        self._host_scheme: ColorScheme = profile.queries.color_scheme
+        self._host_fg_rgb: tuple[int, int, int] = profile.queries.fg_rgb
+        self._host_bg_rgb: tuple[int, int, int] = profile.queries.bg_rgb
+        self._host_cursor_rgb: tuple[int, int, int] = profile.queries.cursor_rgb
+        self._host_palette: dict[int, tuple[int, int, int]] = {}
+        self._guest_fg_rgb: tuple[int, int, int] | None = None
+        self._guest_bg_rgb: tuple[int, int, int] | None = None
+        self._guest_cursor_rgb: tuple[int, int, int] | None = None
+        self._guest_palette: dict[int, tuple[int, int, int]] = {}
         self._title_stack: list[str] = []
         self._icon_title_stack: list[str] = []
         self._cwd: str = ""
@@ -1865,6 +1937,139 @@ class Terminal:
         return self._modes
 
     @property
+    def appearance(self) -> Appearance:
+        """Return live :class:`~libvt.style.Appearance` of the working buffer."""
+        return self._current_appearance()
+
+    def _effective_fg_rgb(self) -> tuple[int, int, int]:
+        return (
+            self._guest_fg_rgb if self._guest_fg_rgb is not None else self._host_fg_rgb
+        )
+
+    def _effective_bg_rgb(self) -> tuple[int, int, int]:
+        return (
+            self._guest_bg_rgb if self._guest_bg_rgb is not None else self._host_bg_rgb
+        )
+
+    def _effective_cursor_rgb(self) -> tuple[int, int, int]:
+        return (
+            self._guest_cursor_rgb
+            if self._guest_cursor_rgb is not None
+            else self._host_cursor_rgb
+        )
+
+    def _effective_palette_entry(self, idx: int) -> tuple[int, int, int]:
+        guest = self._guest_palette.get(idx)
+        if guest is not None:
+            return guest
+        host = self._host_palette.get(idx)
+        if host is not None:
+            return host
+        return _resolve_color_rgb(IndexedColor(idx), (0, 0, 0))
+
+    def _bump_appearance(self) -> None:
+        self._cached_appearance = None
+        self._appearance_revision += 1
+
+    def _current_appearance(self, *, reverse_video: bool | None = None) -> Appearance:
+        eff_rev = (
+            self._modes.is_set(Mode.DECSCNM) if reverse_video is None else reverse_video
+        )
+        cached = self._cached_appearance
+        if cached is not None and cached.reverse_video == eff_rev:
+            return cached
+        merged: dict[int, tuple[int, int, int]] = {
+            idx: rgb
+            for idx, rgb in self._host_palette.items()
+            if rgb != _resolve_color_rgb(IndexedColor(idx), (0, 0, 0))
+        }
+        for idx, rgb in self._guest_palette.items():
+            if rgb != _resolve_color_rgb(IndexedColor(idx), (0, 0, 0)):
+                merged[idx] = rgb
+            else:
+                merged.pop(idx, None)
+        app = Appearance(
+            scheme=self._host_scheme,
+            fg_rgb=self._effective_fg_rgb(),
+            bg_rgb=self._effective_bg_rgb(),
+            cursor_rgb=self._effective_cursor_rgb(),
+            palette_overrides=tuple(sorted(merged.items())),
+            reverse_video=eff_rev,
+        )
+        if reverse_video is None:
+            self._cached_appearance = app
+        return app
+
+    def set_theme(
+        self,
+        *,
+        scheme: ColorScheme | None = None,
+        fg_rgb: tuple[int, int, int] | None = None,
+        bg_rgb: tuple[int, int, int] | None = None,
+        cursor_rgb: tuple[int, int, int] | None = None,
+        palette: collections.abc.Mapping[int, tuple[int, int, int]] | None = None,
+    ) -> None:
+        """Update host theme defaults without clobbering active guest overrides.
+
+        When DEC mode ``?2031`` (:attr:`~libvt.modes.Mode.COLOR_SCHEME_UPDATES`)
+        is enabled and any host theme attribute changes, queues an unsolicited
+        ``CSI ? 997 ; Ps n`` notification (subject to
+        :attr:`~libvt.config.Policy.emit_replies`).
+        """
+
+        def _val_rgb(
+            val: tuple[int, int, int],
+            label: str,
+        ) -> tuple[int, int, int]:
+            if len(val) != 3 or any(
+                isinstance(c, bool) or not isinstance(c, int) or not (0 <= c <= 255)
+                for c in val
+            ):
+                msg = f"{label} must be 3 ints in 0..255, got {val!r}"
+                raise ValueError(msg)
+            return (val[0], val[1], val[2])
+
+        new_scheme = self._host_scheme if scheme is None else ColorScheme(scheme)
+        new_fg = self._host_fg_rgb if fg_rgb is None else _val_rgb(fg_rgb, "fg_rgb")
+        new_bg = self._host_bg_rgb if bg_rgb is None else _val_rgb(bg_rgb, "bg_rgb")
+        new_cur = (
+            self._host_cursor_rgb
+            if cursor_rgb is None
+            else _val_rgb(cursor_rgb, "cursor_rgb")
+        )
+        new_pal: dict[int, tuple[int, int, int]]
+        if palette is None:
+            new_pal = self._host_palette
+        else:
+            new_pal = {}
+            for k, v in palette.items():
+                if isinstance(k, bool) or not isinstance(k, int) or not (0 <= k <= 255):
+                    msg = f"palette index must be an int in 0..255, got {k!r}"
+                    raise ValueError(msg)
+                new_pal[k] = _val_rgb(v, f"palette[{k}]")
+
+        if (
+            new_scheme == self._host_scheme
+            and new_fg == self._host_fg_rgb
+            and new_bg == self._host_bg_rgb
+            and new_cur == self._host_cursor_rgb
+            and new_pal == self._host_palette
+        ):
+            return
+
+        self._before_mutate()
+        self._host_scheme = new_scheme
+        self._host_fg_rgb = new_fg
+        self._host_bg_rgb = new_bg
+        self._host_cursor_rgb = new_cur
+        if palette is not None:
+            self._host_palette = new_pal
+        self._bump_appearance()
+        self._generation += 1
+        if self._modes.is_set(Mode.COLOR_SCHEME_UPDATES):
+            self._emit_reply(f"\x1b[?997;{int(self._host_scheme)}n".encode("ascii"))
+
+    @property
     def kitty_keyboard_flags(self) -> KittyKeyboardFlags:
         """Return active screen's :class:`~libvt.input.KittyKeyboardFlags`."""
         return self._screens.active.keyboard_stack.flags
@@ -1966,6 +2171,9 @@ class Terminal:
             program_status=self._status_store.most_urgent,
             program_statuses=self._status_store.records,
             generation=self._generation,
+            appearance=self._current_appearance(
+                reverse_video=(Mode.DECSCNM in modes),
+            ),
             images=scr.images,
             placements=scr.placements,
             scrolled_total=scr._scrolled_total,
@@ -2002,6 +2210,7 @@ class Terminal:
                 cwd_uri=self._cwd_uri,
                 aux_revision=self._aux_revision,
                 graphics_revision=gfx_rev,
+                appearance_revision=self._appearance_revision,
             )
         )
 
@@ -2076,6 +2285,7 @@ class Terminal:
                 modes_changed=True,
                 metadata_changed=True,
                 graphics_changed=bool(cur_snap.placements),
+                appearance_changed=True,
                 snapshot=cur_snap,
             )
 
@@ -2163,6 +2373,9 @@ class Terminal:
                 or cur_st.aux_revision != tok_st.aux_revision
             ),
             graphics_changed=cur_st.graphics_revision != tok_st.graphics_revision,
+            appearance_changed=(
+                cur_st.appearance_revision != tok_st.appearance_revision
+            ),
             snapshot=cur_snap,
         )
 
@@ -2489,6 +2702,7 @@ class Terminal:
         if soft:
             for mode_off in (
                 Mode.IRM,
+                Mode.DECSCNM,
                 Mode.DECOM,
                 Mode.REVERSE_WRAP,
                 Mode.DECCKM,
@@ -2513,7 +2727,8 @@ class Terminal:
             scr._cur_blinking = True
             scr._pending_wrap = False
             scr._modify_other_keys = 0
-            self._palette_overrides.clear()
+            self._guest_palette.clear()
+            self._bump_appearance()
             if self._profile.screen.separate_alt_save_cursor:
                 self._saved_decsc = _SavedCursor(g_sets=def_g)
             elif self._screens.active_is_alt:
@@ -2564,10 +2779,11 @@ class Terminal:
             self._title = ""
             self._icon_title = ""
             self._window_name = ""
-            self._fg_rgb = self._profile.queries.fg_rgb
-            self._bg_rgb = self._profile.queries.bg_rgb
-            self._cursor_rgb = self._profile.queries.cursor_rgb
-            self._palette_overrides.clear()
+            self._guest_fg_rgb = None
+            self._guest_bg_rgb = None
+            self._guest_cursor_rgb = None
+            self._guest_palette.clear()
+            self._bump_appearance()
             self._title_stack.clear()
             self._icon_title_stack.clear()
             self._cwd = ""
@@ -2624,6 +2840,15 @@ class Terminal:
     def _intercept_mode_set(self, mode: Mode, enabled: bool) -> bool:
         if mode == Mode.SYNCHRONIZED_OUTPUT:
             self._set_synchronized_output(enabled)
+            return True
+        if mode == Mode.DECSCNM:
+            if self._modes.is_set(Mode.DECSCNM) != enabled:
+                self._before_mutate()
+                if enabled:
+                    self._modes._enabled.add(Mode.DECSCNM)
+                else:
+                    self._modes._enabled.discard(Mode.DECSCNM)
+                self._bump_appearance()
             return True
         if (
             mode == Mode.DECLRMM
@@ -4142,7 +4367,7 @@ class Terminal:
                     )
                     self._emit_reply(f"\x1b[?{r_out};{c_out}R".encode("ascii"))
                 elif ps == 996 and self._policy.allow_color_queries:
-                    scheme = self._profile.queries.color_scheme
+                    scheme = self._host_scheme
                     self._emit_reply(f"\x1b[?997;{int(scheme)}n".encode("ascii"))
                     self._emit_event(ColorSchemeQueried(scheme=scheme))
             elif final == ord("m"):  # XTQMODKEYS: CSI ? Pp m
@@ -4942,12 +5167,7 @@ class Terminal:
                             or len(self._replies) + 24 <= self._limits.max_reply_bytes
                         )
                     ):
-                        rgb_val = self._palette_overrides.get(pal_idx)
-                        if rgb_val is None:
-                            rgb_val = _resolve_color_rgb(
-                                IndexedColor(pal_idx),
-                                (0, 0, 0),
-                            )
+                        rgb_val = self._effective_palette_entry(pal_idx)
                         reply = (f"\x1b]4;{pal_idx};{_format_osc_rgb(rgb_val)}").encode(
                             "ascii"
                         )
@@ -4956,7 +5176,10 @@ class Terminal:
                 parsed_pal = _parse_osc_rgb(spec_b)
                 if parsed_pal is None:
                     break
-                self._palette_overrides[pal_idx] = parsed_pal
+                if self._guest_palette.get(pal_idx) != parsed_pal:
+                    self._before_mutate()
+                    self._guest_palette[pal_idx] = parsed_pal
+                    self._bump_appearance()
         elif code == 7:
             self._update_cwd(
                 data.decode("utf-8", errors="replace"),
@@ -5023,9 +5246,13 @@ class Terminal:
                         )
                     ):
                         cur_rgb = (
-                            self._fg_rgb
+                            self._effective_fg_rgb()
                             if cur_code == 10
-                            else (self._bg_rgb if cur_code == 11 else self._cursor_rgb)
+                            else (
+                                self._effective_bg_rgb()
+                                if cur_code == 11
+                                else self._effective_cursor_rgb()
+                            )
                         )
                         reply = (f"\x1b]{cur_code};{_format_osc_rgb(cur_rgb)}").encode(
                             "ascii"
@@ -5035,22 +5262,31 @@ class Terminal:
                     parsed_rgb = _parse_osc_rgb(spec_b)
                     if parsed_rgb is None:
                         break
-                    if cur_code == 10:
-                        self._fg_rgb = parsed_rgb
-                    elif cur_code == 11:
-                        self._bg_rgb = parsed_rgb
-                    else:
-                        self._cursor_rgb = parsed_rgb
+                    if cur_code == 10 and self._guest_fg_rgb != parsed_rgb:
+                        self._before_mutate()
+                        self._guest_fg_rgb = parsed_rgb
+                        self._bump_appearance()
+                    elif cur_code == 11 and self._guest_bg_rgb != parsed_rgb:
+                        self._before_mutate()
+                        self._guest_bg_rgb = parsed_rgb
+                        self._bump_appearance()
+                    elif cur_code == 12 and self._guest_cursor_rgb != parsed_rgb:
+                        self._before_mutate()
+                        self._guest_cursor_rgb = parsed_rgb
+                        self._bump_appearance()
                 cur_code += 1
         elif code in (99, 777):
             return
         elif code == 104:
-            if not self._palette_overrides:
+            if not self._guest_palette:
                 return
             if not data:
-                self._palette_overrides.clear()
+                self._before_mutate()
+                self._guest_palette.clear()
+                self._bump_appearance()
                 return
             saw_nonempty = False
+            mutated_pal = False
             pos = 0
             n_data = len(data)
             while pos <= n_data:
@@ -5065,19 +5301,32 @@ class Terminal:
                     continue
                 saw_nonempty = True
                 pal_idx = _parse_ascii_uint_bytes(tok, max_val=255)
-                if pal_idx is not None:
-                    self._palette_overrides.pop(pal_idx, None)
-            if not saw_nonempty:
-                self._palette_overrides.clear()
+                if pal_idx is not None and pal_idx in self._guest_palette:
+                    if not mutated_pal:
+                        self._before_mutate()
+                        mutated_pal = True
+                    self._guest_palette.pop(pal_idx, None)
+            if not saw_nonempty and self._guest_palette:
+                self._before_mutate()
+                self._guest_palette.clear()
+                mutated_pal = True
+            if mutated_pal:
+                self._bump_appearance()
         elif code == 110:
-            if not data:
-                self._fg_rgb = self._profile.queries.fg_rgb
+            if not data and self._guest_fg_rgb is not None:
+                self._before_mutate()
+                self._guest_fg_rgb = None
+                self._bump_appearance()
         elif code == 111:
-            if not data:
-                self._bg_rgb = self._profile.queries.bg_rgb
+            if not data and self._guest_bg_rgb is not None:
+                self._before_mutate()
+                self._guest_bg_rgb = None
+                self._bump_appearance()
         elif code == 112:
-            if not data:
-                self._cursor_rgb = self._profile.queries.cursor_rgb
+            if not data and self._guest_cursor_rgb is not None:
+                self._before_mutate()
+                self._guest_cursor_rgb = None
+                self._bump_appearance()
         elif code == 52:
             semi = data.find(b";")
             if semi == -1:
