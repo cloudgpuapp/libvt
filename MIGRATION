@@ -14,6 +14,27 @@ downstream projects (and `>=0.x,<0.y` once `0.1.0` is released).
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
+### `Policy.clipboard_read` and `allow_checksum_report` removal (#40)
+
+{class}`~libvt.config.Policy` removes `allow_checksum_report` and replaces
+`allow_clipboard_read: bool` with
+{attr}`~libvt.config.Policy.clipboard_read`
+({class}`~libvt.config.ClipboardReadPolicy`). Under
+`ClipboardReadPolicy.EMIT_EVENT`, `OSC 52 ; <sel> ; ?` emits
+{class}`~libvt.events.ClipboardReadRequested` without fabricating empty reply
+bytes; supply host clipboard replies explicitly via
+{meth}`~libvt.terminal.Terminal.enqueue_reply`:
+
+```python
+# Before
+pol = Policy(allow_clipboard_read=False, allow_checksum_report=False)
+
+# After
+from libvt.config import ClipboardReadPolicy, Policy
+
+pol = Policy(clipboard_read=ClipboardReadPolicy.IGNORE)
+```
+
 ### `libvt.contrib.tmux` submodules and `from_tmux_capture` removal (#39)
 
 `tmux` profiles, `capture-pane` decoders, and `-CC` control-mode unescaping now

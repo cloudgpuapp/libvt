@@ -230,6 +230,23 @@ class ClipboardWrite(Event):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class ClipboardReadRequested(Event):
+    """Emitted when ``OSC 52 ; <selection> ; ?`` queries clipboard contents.
+
+    Emitted only when :attr:`~libvt.config.Policy.clipboard_read` is
+    :attr:`~libvt.config.ClipboardReadPolicy.EMIT_EVENT`; ``libvt`` never
+    synthesizes clipboard reply bytes automatically.
+
+    Attributes
+    ----------
+    selection : str
+        Requested clipboard selection target(s) (e.g. ``"c"`` or ``"p"``).
+    """
+
+    selection: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
 class PromptMark(Event):
     """Emitted when ``OSC 133`` or ``OSC 633`` records a semantic prompt zone.
 
@@ -448,6 +465,7 @@ type KnownEvent = (
     | TitleChanged
     | WorkingDirectoryChanged
     | ClipboardWrite
+    | ClipboardReadRequested
     | PromptMark
     | ShellCommandReported
     | ShellPropertyChanged
@@ -464,6 +482,7 @@ type KnownEvent = (
 
 __all__ = [
     "Bell",
+    "ClipboardReadRequested",
     "ClipboardWrite",
     "ColorSchemeQueried",
     "CwdSource",

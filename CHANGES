@@ -8,6 +8,25 @@ _Notes on the upcoming release will go here._
 
 ### Breaking changes
 
+#### Passive-observer `Policy.emit_replies` and `ClipboardReadPolicy` (#40)
+
+{class}`~libvt.config.Policy` removes `allow_checksum_report` and replaces
+`allow_clipboard_read: bool` with
+{attr}`~libvt.config.Policy.clipboard_read`
+({class}`~libvt.config.ClipboardReadPolicy`, defaulting to `IGNORE`):
+
+```python
+# Before
+from libvt.config import Policy
+
+pol = Policy(allow_clipboard_read=True)
+
+# After
+from libvt.config import ClipboardReadPolicy, Policy
+
+pol = Policy(clipboard_read=ClipboardReadPolicy.EMIT_EVENT)
+```
+
 #### Decoupled `libvt.contrib.tmux` submodules and core `tmux` removal (#39)
 
 `libvt.tmux`, `Terminal.from_tmux_capture()`, `Snapshot.from_tmux_capture()`,
@@ -93,6 +112,19 @@ prof = Profile(
 ```
 
 ### What's new
+
+#### Passive observer policy, `OSC 52` read events, and `at_ground_state` (#40)
+
+{attr}`~libvt.config.Policy.emit_replies` (paired with
+{data}`~libvt.contrib.tmux.profile.TMUX_OBSERVER_POLICY`) suppresses automatic
+query and notification response bytes on passive observer streams without
+mutating screen or event behavior. `OSC 52 ; <sel> ; ?` emits
+{class}`~libvt.events.ClipboardReadRequested` under
+`ClipboardReadPolicy.EMIT_EVENT` for explicit responses via
+{meth}`~libvt.terminal.Terminal.enqueue_reply`, and
+{attr}`~libvt.parser.Parser.at_ground_state` /
+{attr}`~libvt.terminal.Terminal.at_ground_state` report safe stream-splicing
+boundaries.
 
 #### `OSC 633` shell integration and dual `133`/`633` prompt deduplication (#38)
 

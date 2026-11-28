@@ -48,6 +48,7 @@ from libvt.config import (
     DEFAULT_POLICY,
     DEFAULT_PROFILE,
     Charset,
+    ClipboardReadPolicy,
     Limits,
     Policy,
     Profile,
@@ -55,6 +56,7 @@ from libvt.config import (
 )
 from libvt.events import (
     Bell,
+    ClipboardReadRequested,
     ClipboardWrite,
     ColorSchemeQueried,
     CwdSource,
@@ -1221,6 +1223,7 @@ def _utf8_len(text: str) -> int:
 _KNOWN_EVENT_TYPES: frozenset[type[Event]] = frozenset(
     {
         Bell,
+        ClipboardReadRequested,
         ClipboardWrite,
         ColorSchemeQueried,
         InBandResize,
@@ -1327,6 +1330,8 @@ def _known_event_byte_cost(event: KnownEvent) -> int:
         return 64 + len(event.command.payload) + ctrl_cost
     if isinstance(event, ClipboardWrite):
         return 64 + _utf8_len(event.selection) + _utf8_len(event.text)
+    if isinstance(event, ClipboardReadRequested):
+        return 64 + _utf8_len(event.selection)
     if isinstance(event, TitleChanged):
         return 64 + _utf8_len(event.title)
     if isinstance(event, WorkingDirectoryChanged):
@@ -1717,6 +1722,11 @@ class Terminal:
     def parser_state(self) -> ParserState:
         """Return current :class:`~libvt.parser.ParserState`."""
         return self._parser.state
+
+    @property
+    def at_ground_state(self) -> bool:
+        """Return ``True`` when the parser is in ``GROUND`` with no pending UTF-8."""
+        return self._parser.at_ground_state
 
     @property
     def recorder(self) -> FlightRecorder | None:
@@ -2173,6 +2183,26 @@ class Terminal:
         self._replies.clear()
         return out
 
+    def enqueue_reply(self, data: collections.abc.Buffer, /) -> None:
+        """Queue explicit host reply *data* onto :meth:`drain_replies`.
+
+        Parameters
+        ----------
+        data : collections.abc.Buffer
+            Wire-formatted response bytes supplied by the host driver (such as
+            an ``OSC 52`` clipboard payload answering
+            :class:`~libvt.events.ClipboardReadRequested`), bounded by
+            :attr:`~libvt.config.Limits.max_reply_bytes` when buffered.
+        """
+        payload = bytes(data)
+        if not payload:
+            return
+        if self._on_pty_write is not None:
+            self._on_pty_write(payload)
+            return
+        if len(self._replies) + len(payload) <= self._limits.max_reply_bytes:
+            self._replies.extend(payload)
+
     def encode(self, event: InputEvent, /) -> bytes:
         """Encode *event* into outbound PTY bytes using active terminal modes."""
         return encode_input(
@@ -2225,6 +2255,8 @@ class Terminal:
             )
 
     def _emit_reply(self, payload: bytes) -> None:
+        if not self._policy.emit_replies or not payload:
+            return
         if self._on_pty_write is not None:
             self._on_pty_write(payload)
             return
@@ -4944,8 +4976,8 @@ class Terminal:
             sel = data[:semi].decode("ascii", errors="ignore") or "c"
             body = data[semi + 1 :]
             if body == b"?":
-                if self._policy.allow_clipboard_read:
-                    self._emit_reply(f"\x1b]52;{sel};\x1b\\".encode("ascii"))
+                if self._policy.clipboard_read == ClipboardReadPolicy.EMIT_EVENT:
+                    self._emit_event(ClipboardReadRequested(selection=sel))
                 return
             if self._policy.allow_clipboard_write:
                 try:

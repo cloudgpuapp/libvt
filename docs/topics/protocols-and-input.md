@@ -69,12 +69,15 @@ Queries (`DA1`/`DA2`, `DSR` `CSI 6 n`, `DECRQM`, `DECRQSS`, `XTVERSION`,
 `XTGETTCAP`, `OSC 4` / `10`–`12` color queries, and `?2031` / `CSI ? 996 n`
 color-scheme queries) write response bytes to
 {meth}`~libvt.terminal.Terminal.drain_replies` according to active
-{class}`~libvt.config.Profile` and {class}`~libvt.config.Policy` settings.
-Notifications (`OSC 0`/`1`/`2` and `ESC k` title, `OSC 7` / `9;9` / `633;P`
-working directory, `OSC 52` clipboard, `OSC 133` / `633`, `OSC 7501`, `?2026`,
-and `DCS tmux;` passthrough) emit typed {class}`~libvt.events.Event` records to
-`on_event` or {meth}`~libvt.terminal.Terminal.drain_events`, while `OSC 8`
-hyperlinks attach to {attr}`Cell.hyperlink <libvt.screen.Cell.hyperlink>`.
+{class}`~libvt.config.Profile` and {class}`~libvt.config.Policy` settings (or
+stay silent when {attr}`~libvt.config.Policy.emit_replies` is `False` on passive
+observer streams). Notifications (`OSC 0`/`1`/`2` and `ESC k` title,
+`OSC 7` / `9;9` / `633;P` working directory, `OSC 52` clipboard writes and
+{class}`~libvt.events.ClipboardReadRequested` queries, `OSC 133` / `633`,
+`OSC 7501`, `?2026`, and `DCS tmux;` passthrough) emit typed
+{class}`~libvt.events.Event` records to `on_event` or
+{meth}`~libvt.terminal.Terminal.drain_events`, while `OSC 8` hyperlinks attach
+to {attr}`Cell.hyperlink <libvt.screen.Cell.hyperlink>`.
 
 ## Keyboard, mouse, and focus encoding
 

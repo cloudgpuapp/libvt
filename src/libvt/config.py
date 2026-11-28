@@ -30,6 +30,13 @@ class RisAltScreenBehavior(enum.StrEnum):
     KEEP_ACTIVE_SCREEN = "keep_active_screen"
 
 
+class ClipboardReadPolicy(enum.StrEnum):
+    """How ``OSC 52 ; <selection> ; ?`` clipboard read requests are handled."""
+
+    IGNORE = "ignore"
+    EMIT_EVENT = "emit_event"
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Identity:
     r"""Device identification strings and ``OSC 7501`` capability advertisement.
@@ -282,12 +289,17 @@ class Policy:
 
     Attributes
     ----------
+    emit_replies : bool
+        Emit automatic terminal query and notification response bytes into
+        :meth:`~libvt.terminal.Terminal.drain_replies` or ``on_pty_write``
+        (default ``True``; set ``False`` for passive multiplexer/observer taps).
     allow_title_report : bool
         Permit ``CSI 21 t`` window-title report replies (default ``False``).
-    allow_checksum_report : bool
-        Permit ``DECRQCRA`` rectangular checksum replies (default ``False``).
-    allow_clipboard_read : bool
-        Permit ``OSC 52 ; ... ; ?`` clipboard read replies (default ``False``).
+    clipboard_read : ClipboardReadPolicy
+        Disposition for ``OSC 52 ; <selection> ; ?`` clipboard read queries
+        (``IGNORE`` drops silently by default; ``EMIT_EVENT`` emits
+        :class:`~libvt.events.ClipboardReadRequested` without fabricating reply
+        bytes).
     allow_clipboard_write : bool
         Emit :class:`~libvt.events.ClipboardWrite` events on ``OSC 52`` writes
         (default ``True``; no host clipboard is ever mutated by ``libvt``).
@@ -324,9 +336,9 @@ class Policy:
         placements (default ``True``).
     """
 
+    emit_replies: bool = True
     allow_title_report: bool = False
-    allow_checksum_report: bool = False
-    allow_clipboard_read: bool = False
+    clipboard_read: ClipboardReadPolicy = ClipboardReadPolicy.IGNORE
     allow_clipboard_write: bool = True
     allow_color_queries: bool = True
     allow_program_status_query: bool = True
@@ -420,6 +432,7 @@ __all__ = [
     "DEFAULT_PROFILE",
     "AmbiguousWidth",
     "Charset",
+    "ClipboardReadPolicy",
     "ColorScheme",
     "Identity",
     "InputBehavior",

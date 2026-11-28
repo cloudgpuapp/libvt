@@ -701,6 +701,11 @@ class Parser:
         """Return ``True`` when an incomplete multi-byte UTF-8 sequence is buffered."""
         return self._utf8_pending
 
+    @property
+    def at_ground_state(self) -> bool:
+        """Return ``True`` when in ``GROUND`` with no partial UTF-8 bytes pending."""
+        return self._state == ParserState.GROUND and not self._utf8_pending
+
     def reset(self) -> None:
         """Reset parser state and clear buffered partial sequences."""
         self._state = ParserState.GROUND

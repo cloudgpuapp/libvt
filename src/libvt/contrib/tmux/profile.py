@@ -175,8 +175,12 @@ TMUX_PROFILE: Profile = tmux_profile("3.8a")
 #: Default policy for :func:`~libvt.contrib.tmux.capture.decode_tmux_capture`.
 TMUX_CAPTURE_POLICY: Policy = Policy(allow_passthrough=False)
 
+#: Passive observer policy suppressing auto-replies for ``tmux -CC`` pane taps.
+TMUX_OBSERVER_POLICY: Policy = Policy(emit_replies=False, allow_passthrough=False)
+
 __all__ = [
     "TMUX_CAPTURE_POLICY",
+    "TMUX_OBSERVER_POLICY",
     "TMUX_PROFILE",
     "parse_tmux_version",
     "tmux_profile",
