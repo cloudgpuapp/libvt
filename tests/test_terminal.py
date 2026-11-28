@@ -23,6 +23,7 @@ from libvt.config import (
     RisAltScreenBehavior,
     ScreenBehavior,
     SixelErasePolicy,
+    UnicodeBehavior,
 )
 from libvt.events import RenderHoldChanged, ScreenErased
 from libvt.exc import ProtocolError
@@ -959,3 +960,18 @@ def test_profile_capability_groups_hashable_queries_and_ris_alt_screen() -> None
     locked.feed(b"\x1b[c\x1b[>q\x1bP$qm\x1b\\\x1b[>4;2m\x1b[?4m")
     assert locked.drain_replies() == b""
     assert locked.modify_other_keys == 0
+
+    # Non-wrapping REP measures full grapheme cluster width (VS16 & Prepend+EA=A).
+    rep_t = libvt.Terminal(rows=2, cols=5, profile=TMUX_PROFILE)
+    rep_t.feed_str("❤\ufe0f\x1b[5b")
+    assert rep_t.lines == ("❤️❤️", "")
+    rep_cjk = libvt.Terminal(
+        rows=2,
+        cols=5,
+        profile=Profile(
+            screen=ScreenBehavior(rep_wraps=False),
+            unicode=UnicodeBehavior(ambiguous_width=2),
+        ),
+    )
+    rep_cjk.feed_str("\u0600±\x1b[5b")
+    assert rep_cjk.lines == ("\u0600±\u0600±", "")

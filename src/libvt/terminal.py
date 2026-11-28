@@ -35,6 +35,7 @@ from libvt._ucd import (
     SAFE_NARROW_BMP_RE,
     WidthRole,
     char_width,
+    display_width,
     init_cluster_state,
     sanitize_terminal_text,
     step_cluster,
@@ -4226,9 +4227,10 @@ class Terminal:
                     else:
                         w = max(
                             1,
-                            char_width(
-                                prev_printed[0],
-                                ambiguous_width=self._profile.unicode.ambiguous_width,
+                            display_width(
+                                prev_printed,
+                                mode_2027=self._modes.is_set(Mode.GRAPHEME_CLUSTERING),
+                                profile=self._profile,
                             ),
                         )
                         max_c = right if c_col <= right else scr.cols - 1
