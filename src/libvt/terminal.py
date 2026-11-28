@@ -1135,14 +1135,29 @@ class Formatter:
         return "".join(out)
 
     def _render_html(self, snapshot: Snapshot) -> str:
+        r"""Render *snapshot* as an HTML ``<pre class="libvt-screen">`` block.
+
+        References
+        ----------
+        - `VT510 Video Terminal Programmer Information — DECSCNM
+          <https://vt100.net/docs/vt510-rm/DECSCNM.html>`__
+
+        Examples
+        --------
+        >>> from libvt.terminal import OutputFormat, Terminal
+        >>> term = Terminal(rows=1, cols=4)
+        >>> term.feed(b"\x1b[?5h\x1b[31mR")
+        >>> "color:rgb(205,0,0)" in term.snapshot().format(OutputFormat.HTML)
+        True
+        """
         app = snapshot.appearance
-        def_fg = app.fg_rgb
-        def_bg = app.bg_rgb
-        if app.reverse_video or (def_fg, def_bg) != (
-            self.profile.queries.fg_rgb,
-            self.profile.queries.bg_rgb,
+        scr_fg, scr_bg = (
+            (app.bg_rgb, app.fg_rgb) if app.reverse_video else (app.fg_rgb, app.bg_rgb)
+        )
+        if app.reverse_video or (scr_fg, scr_bg) != (
+            DEFAULT_APPEARANCE.fg_rgb,
+            DEFAULT_APPEARANCE.bg_rgb,
         ):
-            scr_fg, scr_bg = (def_bg, def_fg) if app.reverse_video else (def_fg, def_bg)
             pre_tag = (
                 '<pre class="libvt-screen" '
                 f'style="color:rgb({scr_fg[0]},{scr_fg[1]},{scr_fg[2]});'
@@ -1173,15 +1188,14 @@ class Formatter:
                     css.append("font-style:italic")
                 if style.hidden:
                     css.append("visibility:hidden")
-                eff_reverse = style.reverse ^ app.reverse_video
-                if eff_reverse:
+                if style.reverse:
                     fg_r, fg_g, fg_b = app.resolve_rgb(
                         style.bg,
-                        default_rgb=def_bg,
+                        default_rgb=scr_bg,
                     )
                     bg_r, bg_g, bg_b = app.resolve_rgb(
                         style.fg,
-                        default_rgb=def_fg,
+                        default_rgb=scr_fg,
                     )
                     css.append(f"color:rgb({fg_r},{fg_g},{fg_b})")
                     css.append(f"background-color:rgb({bg_r},{bg_g},{bg_b})")
@@ -1189,13 +1203,13 @@ class Formatter:
                     if style.fg is not None:
                         fg_r, fg_g, fg_b = app.resolve_rgb(
                             style.fg,
-                            default_rgb=def_fg,
+                            default_rgb=scr_fg,
                         )
                         css.append(f"color:rgb({fg_r},{fg_g},{fg_b})")
                     if style.bg is not None:
                         bg_r, bg_g, bg_b = app.resolve_rgb(
                             style.bg,
-                            default_rgb=def_bg,
+                            default_rgb=scr_bg,
                         )
                         css.append(f"background-color:rgb({bg_r},{bg_g},{bg_b})")
                 dec_lines: list[str] = []
@@ -1213,7 +1227,7 @@ class Formatter:
                 if style.underline_color is not None:
                     ur, ug, ub = app.resolve_rgb(
                         style.underline_color,
-                        default_rgb=def_fg,
+                        default_rgb=scr_fg,
                     )
                     css.append(f"text-decoration-color:rgb({ur},{ug},{ub})")
                 span = (

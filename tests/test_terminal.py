@@ -1062,11 +1062,32 @@ def test_committed_appearance_sync_hold_set_theme_2031_and_decsnm() -> None:
     assert b"\x1b[?997;2n" in replies
 
     # Formatter HTML and VT round-trip palette overrides, default RGB, and ?5 DECSCNM.
-    term.feed(b"\x1b[31mR\x1b[0m")
+    term.feed(b"\x1b[31mR\x1b[0m\x1b[7mV\x1b[0m")
     snap_app = term.snapshot()
     html_app = snap_app.format(OutputFormat.HTML)
-    assert "background-color:rgb(229,229,229)" in html_app
-    assert "background-color:rgb(210,10,20)" in html_app
+    assert (
+        '<pre class="libvt-screen" '
+        'style="color:rgb(250,250,250);background-color:rgb(229,229,229)">' in html_app
+    )
+    assert "\nhi<span " in html_app
+    assert '<span style="color:rgb(210,10,20)">R</span>' in html_app
+    assert (
+        '<span style="color:rgb(229,229,229);'
+        'background-color:rgb(250,250,250)">V</span>' in html_app
+    )
+
+    prof_html_t = libvt.Terminal(
+        rows=1,
+        cols=4,
+        profile=Profile(
+            queries=libvt.QueryBehavior(fg_rgb=(12, 34, 56), bg_rgb=(200, 210, 220)),
+        ),
+    )
+    prof_html_t.feed(b"ok")
+    assert (
+        'style="color:rgb(12,34,56);background-color:rgb(200,210,220)"'
+        in prof_html_t.snapshot().format(OutputFormat.HTML)
+    )
 
     vt_app = snap_app.format(OutputFormat.VT)
     rt_app = libvt.Terminal(rows=2, cols=10)
