@@ -140,6 +140,19 @@ prof = Profile(
 
 ### What's new
 
+#### `tmux` control-mode byte parser and sans-I/O pane sync (#27)
+
+{mod}`libvt.contrib.tmux.control` adds
+{class}`~libvt.contrib.tmux.control.TmuxControlParser` (streaming raw-byte
+framing for `tmux -C` / `-CC` `%begin`/`%end`/`%error` command blocks,
+`%output` / `%extended-output` octal payloads without split-UTF-8 loss,
+`%pause`/`%continue`, `%layout-change`, `%subscription-changed`, and `%exit`
+into {type}`~libvt.contrib.tmux.control.TmuxControlEvent` records) and
+{class}`~libvt.contrib.tmux.control.TmuxPaneSync` (sans-I/O two-phase
+`refresh-client -A '%N:pause'` barrier + atomic `capture-pane` /
+`capture-pane -P -p -C` / `refresh-client -A '%N:continue'` handoff into live
+`%output` streaming). See {ref}`topics-sync-and-asyncio` for details.
+
 #### Desktop notifications for `OSC 9`, Kitty `OSC 99`, and `OSC 777` (#31)
 
 {class}`~libvt.terminal.Terminal` parses iTerm2 `OSC 9` (filtering ConEmu

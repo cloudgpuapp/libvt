@@ -111,6 +111,27 @@ Leaving `async with` or calling
 master descriptor, closes it, and calls
 {meth}`~libvt.terminal.Terminal.notify_process_exit`.
 
+## `tmux` control mode (`-C` / `-CC`)
+
+{class}`~libvt.contrib.tmux.control.TmuxControlParser` frames raw `tmux -C` /
+`-CC` stdout bytes into typed
+{type}`~libvt.contrib.tmux.control.TmuxControlEvent` records without decoding
+split multi-byte UTF-8 pane output prematurely, and
+{class}`~libvt.contrib.tmux.control.TmuxPaneSync` coordinates the sans-I/O
+two-phase `refresh-client -A '%N:pause'` barrier and atomic `capture-pane` +
+`capture-pane -P -p -C` + `refresh-client -A '%N:continue'` handoff into live
+`%output` streaming:
+
+```python
+>>> from libvt.contrib.tmux.control import TmuxAttachPhase, TmuxControlParser, TmuxPaneSync
+>>> parser = TmuxControlParser()
+>>> parser.feed(b"%output %0 hello\\015\\012\n")
+[TmuxOutput(pane_id='%0', data=b'hello\r\n')]
+>>> sync = TmuxPaneSync("%0")
+>>> "refresh-client -A '%0:pause'" in sync.begin_attach(), sync.phase
+(True, <TmuxAttachPhase.PAUSING: 'pausing'>)
+```
+
 ## Concurrency and thread ownership
 
 Every method call and attribute read on a {class}`~libvt.terminal.Terminal`

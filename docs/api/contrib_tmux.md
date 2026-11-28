@@ -36,4 +36,11 @@
 .. automodule:: libvt.contrib.tmux.control
    :members:
    :no-private-members:
+   :exclude-members: TmuxControlEvent
+
+.. py:type:: TmuxControlEvent
+   :module: libvt.contrib.tmux.control
+   :canonical: TmuxCommandBlock | TmuxOutput | TmuxExtendedOutput | TmuxPause | TmuxContinue | TmuxLayoutChange | TmuxSubscriptionChanged | TmuxExit | TmuxNotification
+
+   Union of typed events emitted by :meth:`~libvt.contrib.tmux.control.TmuxControlParser.feed`.
 ```

@@ -586,3 +586,181 @@ def test_live_tmux_chained_bundle_overline_wraps_and_alt_screen() -> None:
             check=False,
             capture_output=True,
         )
+
+
+def test_tmux_control_parser_split_utf8_extended_output_and_live_sync() -> None:
+    """``TmuxControlParser`` preserves split UTF-8 and ``TmuxPaneSync`` attaches."""
+    from libvt.contrib.tmux import (
+        TmuxAttachPhase,
+        TmuxCommandBlock,
+        TmuxContinue,
+        TmuxControlParser,
+        TmuxExit,
+        TmuxExtendedOutput,
+        TmuxLayoutChange,
+        TmuxOutput,
+        TmuxPaneSync,
+        TmuxPause,
+        TmuxSubscriptionChanged,
+    )
+
+    parser = TmuxControlParser()
+    wire = (
+        b"\x1bP1000p%begin 1700 1 1\n"
+        b"hello\n"
+        b"%begin 999 999 0\n"
+        b"%end 999 999 0\n"
+        b"%end 1700 1 1\n"
+        b"%output %0 A\xe4\xb8\n"
+        b"%extended-output %0 42 : \xad\\033[32m!\033[0m\n"
+        b"%pause %0\n"
+        b"%continue %0\n"
+        b"%layout-change @1 bb62,80x24,0,0,0 bb62,80x24,0,0,0 *\n"
+        b"%subscription-changed sub1 $0 @1 0 %0 : val : 2\n"
+        b"%exit server exited\n\x1b\\"
+    )
+    events = []
+    for i in range(len(wire)):
+        events.extend(parser.feed(wire[i : i + 1]))
+    assert parser.at_line_boundary is True
+
+    blk = events[0]
+    assert isinstance(blk, TmuxCommandBlock)
+    assert blk.is_error is False and blk.truncated is False
+    assert blk.lines == (b"hello", b"%begin 999 999 0", b"%end 999 999 0")
+
+    out1, out2 = events[1], events[2]
+    assert isinstance(out1, TmuxOutput) and out1.pane_id == "%0"
+    assert isinstance(out2, TmuxExtendedOutput) and out2.age_ms == 42
+    term = libvt.Terminal(rows=2, cols=10)
+    term.feed(out1.data)
+    term.feed(out2.data)
+    assert term[0].text == "A中!"
+    assert term[0, 3].style.fg == AnsiColor.GREEN
+
+    assert isinstance(events[3], TmuxPause) and events[3].pane_id == "%0"
+    assert isinstance(events[4], TmuxContinue) and events[4].pane_id == "%0"
+    assert isinstance(events[5], TmuxLayoutChange) and events[5].window_id == "@1"
+    assert (
+        isinstance(events[6], TmuxSubscriptionChanged)
+        and events[6].name == "sub1"
+        and events[6].value == "val : 2"
+    )
+    assert isinstance(events[7], TmuxExit) and events[7].reason == "server exited"
+
+    # Non-byte Buffer (array('H')) and truncated partial octal tail safety:
+    import array
+
+    from libvt.exc import ProtocolError
+
+    small_p = TmuxControlParser(max_line_bytes=64, max_block_bytes=64)
+    u16_buf = array.array("H")
+    u16_buf.frombytes(b"%exit ok!\n")
+    assert small_p.feed(memoryview(u16_buf))[0] == TmuxExit(reason="ok!")
+    trunc_line = b"%output %0 " + (b"x" * 51) + b"\\033\n"
+    trunc_ev = small_p.feed(trunc_line)[0]
+    assert isinstance(trunc_ev, TmuxOutput) and trunc_ev.data == (b"x" * 51)
+
+    # TmuxPaneSync rejects non-ASCII pane digits and raises ProtocolError on %error:
+    with pytest.raises(ValueError, match="ascii_digits"):
+        TmuxPaneSync("%\u0660")
+    err_sync = TmuxPaneSync("%99")
+    _ = err_sync.begin_attach()
+    with pytest.raises(ProtocolError, match="%99"):
+        err_sync.handle_event(
+            TmuxCommandBlock(
+                timestamp=1,
+                command_number=1,
+                flags=1,
+                lines=(b"can't find pane: %99",),
+                is_error=True,
+            ),
+        )
+    assert err_sync.phase == TmuxAttachPhase.FAILED
+
+
+@pytest.mark.integration
+def test_tmux_control_live_pane_sync_with_pending_escape() -> None:
+    """Live ``tmux -C`` attachment captures in-flight escape bytes without a gap."""
+    if shutil.which("tmux") is None:
+        pytest.skip("tmux is not installed")
+
+    from libvt.contrib.tmux import (
+        TmuxAttachPhase,
+        TmuxControlParser,
+        TmuxPaneSync,
+    )
+
+    sock = f"libvt-test-{zlib.crc32(b'tmux-cc-sync')}"
+    proc: subprocess.Popen[bytes] | None = None
+    try:
+        ver_out = subprocess.run(
+            ["tmux", "-V"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        subprocess.run(
+            [
+                "tmux",
+                "-L",
+                sock,
+                "-f",
+                "/dev/null",
+                "new-session",
+                "-d",
+                "-x",
+                "12",
+                "-y",
+                "3",
+                "sh",
+                "-c",
+                "printf 'PRE\\033[31'; sleep 0.25; printf 'mPOST'; sleep 30",
+            ],
+            check=True,
+        )
+        time.sleep(0.08)
+        proc = subprocess.Popen(
+            ["tmux", "-L", sock, "-C", "attach-session"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+        cc_parser = TmuxControlParser()
+        sync = TmuxPaneSync("%0", tmux_version=ver_out)
+        # Send begin_attach() immediately; greeting %begin/%end is ignored via nonce:
+        cmd1 = sync.begin_attach()
+        assert sync.phase == TmuxAttachPhase.PAUSING
+        proc.stdin.write(cmd1.encode("ascii") + b"\n")
+        proc.stdin.flush()
+
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            line = proc.stdout.readline()
+            if not line:
+                break
+            for ev in cc_parser.feed(line):
+                nxt = sync.handle_event(ev)
+                if nxt is not None:
+                    proc.stdin.write(nxt.encode("ascii") + b"\n")
+                    proc.stdin.flush()
+            if (
+                sync.phase == TmuxAttachPhase.LIVE
+                and sync.terminal is not None
+                and "PREPOST" in sync.terminal.text
+            ):
+                break
+        assert sync.phase == TmuxAttachPhase.LIVE
+        assert sync.terminal is not None
+        assert sync.terminal[0].text == "PREPOST"
+        assert sync.terminal[0, 3].style.fg == AnsiColor.RED
+        assert sync.terminal.drain_replies() == b""
+    finally:
+        if proc is not None:
+            proc.kill()
+            proc.wait()
+        subprocess.run(
+            ["tmux", "-L", sock, "kill-server"],
+            check=False,
+            capture_output=True,
+        )

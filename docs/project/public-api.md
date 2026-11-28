@@ -31,7 +31,7 @@ Import specialized types and helpers from their owning submodules:
   {class}`~libvt.aio.AsyncSession` transports, sequence disassembly, and screen
   assertions
 - {mod}`libvt.contrib.tmux` — decoupled `tmux` inner-pane profiles,
-  `capture-pane` decoders, and `-CC` control-mode unescaping
+  `capture-pane` decoders, and `-C` / `-CC` control-mode parser and pane sync
 
 ## What Is Internal
 

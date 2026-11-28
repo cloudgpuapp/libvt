@@ -68,7 +68,8 @@ Mode-aware `KeyEvent`, `MouseEvent`, `PasteEvent`, and VT sequence `explain`.
 :::{grid-item-card} `libvt.contrib.tmux`
 :link: contrib_tmux
 :link-type: doc
-Decoupled `tmux_profile`, `decode_tmux_capture`, and `-CC` unescaping submodules.
+Decoupled `tmux_profile`, `decode_tmux_capture`, `TmuxControlParser`, and
+`TmuxPaneSync` submodules.
 :::
 
 ::::
