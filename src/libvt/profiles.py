@@ -51,6 +51,9 @@ GHOSTTY_PROFILE: Profile = Profile(
         da2=b"\x1b[>1;10;0c",
         xtversion="ghostty 1.4.0",
     ),
+    queries=QueryBehavior(
+        xtsmgraphics_enabled=False,
+    ),
 )
 
 #: ``Kitty`` host terminal profile (CSI u keyboard stack, XTGETTCAP, reflow).
@@ -61,6 +64,9 @@ KITTY_PROFILE: Profile = Profile(
         da2=b"\x1b[>1;4000;29c",
         xtversion="kitty(0.40.0)",
         osc_7501_capabilities="",
+    ),
+    queries=QueryBehavior(
+        xtsmgraphics_enabled=False,
     ),
     screen=ScreenBehavior(
         ed3_clears_scrollback_on_alt=True,
@@ -74,7 +80,7 @@ KITTY_PROFILE: Profile = Profile(
 XTERM_PROFILE: Profile = Profile(
     identity=Identity(
         name="xterm",
-        da1=b"\x1b[?64;1;2;6;9;15;16;17;18;21;22;28c",
+        da1=b"\x1b[?64;1;2;4;6;9;15;16;17;18;21;22;28c",
         da2=b"\x1b[>41;388;0c",
         xtversion="XTerm(388)",
         osc_7501_capabilities="",
@@ -104,6 +110,7 @@ LINUX_CONSOLE_PROFILE: Profile = Profile(
         decrqss_enabled=False,
         xtgettcap_enabled=False,
         kitty_keyboard_query_enabled=False,
+        xtsmgraphics_enabled=False,
     ),
     screen=ScreenBehavior(
         reflow_on_resize=False,

@@ -101,6 +101,36 @@ class QueryBehavior:
         Default background 8-bit RGB reported for ``OSC 11 ; ?``.
     cursor_rgb : tuple[int, int, int]
         Default cursor 8-bit RGB reported for ``OSC 12 ; ?``.
+    xtsmgraphics_enabled : bool
+        Answer ``XTSMGRAPHICS`` (``CSI ? Pi ; Pa ; Pv S``) queries; when
+        ``False``, ignore ``XTSMGRAPHICS`` silently (default ``True``).
+    xtsmgraphics_geometry_enabled : bool
+        Allow ``XTSMGRAPHICS`` ``Pi = 2`` ``SIXEL`` pixel-geometry queries
+        (default ``True``; ``False`` in ``tmux``).
+    xtsmgraphics_set_enabled : bool
+        Allow ``XTSMGRAPHICS`` ``Pa = 3`` register and geometry writes
+        (default ``True``; ``False`` in ``tmux``).
+    sixel_color_registers : int
+        Default ``SIXEL`` color-register count for ``Pi = 1`` (default ``256``).
+    max_sixel_color_registers : int
+        Maximum ``SIXEL`` color-register count for ``Pi = 1, Pa = 4`` (default
+        ``1024``).
+
+    Raises
+    ------
+    ValueError
+        If ``sixel_color_registers < 2`` or exceeds ``max_sixel_color_registers``.
+
+    References
+    ----------
+    - `xterm Control Sequences — XTSMGRAPHICS (CSI ? Pi ; Pa ; Pv S)
+      <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+
+    Examples
+    --------
+    >>> from libvt.config import QueryBehavior
+    >>> QueryBehavior().sixel_color_registers
+    256
     """
 
     decrqss_enabled: bool = True
@@ -110,6 +140,28 @@ class QueryBehavior:
     fg_rgb: tuple[int, int, int] = (0xE5, 0xE5, 0xE5)
     bg_rgb: tuple[int, int, int] = (0x1E, 0x1E, 0x1E)
     cursor_rgb: tuple[int, int, int] = (0xE5, 0xE5, 0xE5)
+    xtsmgraphics_enabled: bool = True
+    xtsmgraphics_geometry_enabled: bool = True
+    xtsmgraphics_set_enabled: bool = True
+    sixel_color_registers: int = 256
+    max_sixel_color_registers: int = 1_024
+
+    def __post_init__(self) -> None:
+        """Validate ``SIXEL`` color-register bounds."""
+        if (
+            isinstance(self.sixel_color_registers, bool)
+            or not isinstance(self.sixel_color_registers, int)
+            or isinstance(self.max_sixel_color_registers, bool)
+            or not isinstance(self.max_sixel_color_registers, int)
+            or self.sixel_color_registers < 2
+            or self.max_sixel_color_registers < self.sixel_color_registers
+        ):
+            msg = (
+                "expected 2 <= sixel_color_registers <= max_sixel_color_registers, "
+                f"got ({self.sixel_color_registers!r}, "
+                f"{self.max_sixel_color_registers!r})"
+            )
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
