@@ -13,10 +13,12 @@ _Notes on the upcoming release will go here._
 {class}`~libvt.events.Event` is now an open keyword-only base class
 (`kw_only=True, match_args=False`) rather than a closed union alias,
 `WindowRenamed` folds into {class}`~libvt.events.TitleChanged` with
-`target=TitleTarget.TMUX_WINDOW_NAME`, and
+{class}`~libvt.events.TitleTarget`
+({attr}`~libvt.events.TitleTarget.TMUX_WINDOW_NAME`), and
 {class}`~libvt.events.WorkingDirectoryChanged` adds a
-{attr}`~libvt.events.WorkingDirectoryChanged.source` discriminator. Import
-{data}`~libvt.events.KnownEvent` when static exhaustiveness over built-in core
+{attr}`~libvt.events.WorkingDirectoryChanged.source`
+({class}`~libvt.events.CwdSource`) discriminator. Import
+{type}`~libvt.events.KnownEvent` when static exhaustiveness over built-in core
 events is required:
 
 ```python

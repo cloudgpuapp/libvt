@@ -19,9 +19,10 @@ _Detailed migration steps for the next version will be posted here._
 All event classes in {mod}`libvt.events` inherit from the open keyword-only
 {class}`~libvt.events.Event` base class (`kw_only=True, match_args=False`), and
 `WindowRenamed` is replaced by {class}`~libvt.events.TitleChanged` with
-`target=TitleTarget.TMUX_WINDOW_NAME`. Switch positional `match` patterns to
+{attr}`~libvt.events.TitleTarget.TMUX_WINDOW_NAME`
+({class}`~libvt.events.TitleTarget`). Switch positional `match` patterns to
 keyword attributes, and annotate closed core-event handlers with
-{data}`~libvt.events.KnownEvent`:
+{type}`~libvt.events.KnownEvent`:
 
 ```python
 # Before

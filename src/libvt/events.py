@@ -20,7 +20,7 @@ class Event:
     Built-in and integration-defined event records inherit from :class:`Event`
     with keyword-only fields so new attributes can be added with defaults
     without breaking callers or ``match`` class patterns. Use
-    :data:`KnownEvent` when static exhaustiveness over built-in core events is
+    :type:`KnownEvent` when static exhaustiveness over built-in core events is
     desired.
 
     Examples

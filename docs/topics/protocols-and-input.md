@@ -57,8 +57,7 @@ scrolls, deduplicating paired `133` and `633` markers emitted at the same cell.
 >>> term.feed(b"\x1b]133;A\x07\x1b]633;A\x07$ \x1b]633;B\x07ls\r\nfile.py\r\n\x1b]633;D;0\x07")
 >>> [(z.kind.value, z.exit_code) for z in term.prompt_zones]
 [('A', None), ('B', None), ('D', 0)]
->>> term.drain_events()  # doctest: +HIDE
-(...)
+>>> _ = term.drain_events()  # doctest: +HIDE
 >>> term.feed(b"\x1b]633;E;echo\\x3bhi;n1\x07")
 >>> term.drain_events()
 (ShellCommandReported(command='echo;hi', nonce='n1'),)
