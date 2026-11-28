@@ -163,7 +163,7 @@ scrolls preserve wide glyphs wholly inside `[left, right]`, and
 {class}`~libvt.terminal.Formatter` restores `IRM`, `DECOM`, `DECLRMM`, and
 `DECSCUSR` after rendering cells while padding `wrapped=True` rows to `cols`.
 {class}`~libvt.config.Profile` splits {data}`~libvt.config.DEFAULT_PROFILE` and
-{data}`~libvt.config.XTERM_PROFILE` (VT510 `DECSTR` mode set, shared primary
+{data}`~libvt.profiles.XTERM_PROFILE` (VT510 `DECSTR` mode set, shared primary
 `DECSC`/`?1049h` save slot with isolated alternate `DECSC` slot, and
 `SS2`/`SS3` single-shift preservation) from {data}`~libvt.config.TMUX_PROFILE`
 ({attr}`~libvt.config.Profile.declrmm_enabled` `False` so `CSI 5;10 s` saves

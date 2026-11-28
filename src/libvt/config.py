@@ -304,7 +304,35 @@ class Profile:
 
     @classmethod
     def tmux(cls, version: tuple[int, int] | str = "3.8a") -> Profile:
-        """Build a version-specific ``tmux`` compatibility :class:`Profile`."""
+        """Build a version-specific ``tmux`` compatibility :class:`Profile`.
+
+        Parameters
+        ----------
+        version : tuple[int, int] | str
+            ``tmux`` release version string (``"3.8a"``, ``"next-3.9"``) or
+            ``(major, minor)`` tuple; requires ``>= (3, 3)``.
+
+        Returns
+        -------
+        Profile
+            Frozen pane compatibility profile matching ``tmux`` *version*.
+
+        Raises
+        ------
+        ValueError
+            If *version* cannot be parsed or precedes ``tmux 3.3``.
+
+        References
+        ----------
+        - `tmux/tmux input.c (3.8)
+          <https://github.com/tmux/tmux/blob/3.8/input.c#L1582-L1609>`__
+
+        Examples
+        --------
+        >>> from libvt.config import Profile
+        >>> Profile.tmux("3.8a").identity.xtversion
+        'tmux 3.8'
+        """
         major, minor = _parse_tmux_version(version)
         at_least_3_9 = (major, minor) >= (3, 9)
         return cls(

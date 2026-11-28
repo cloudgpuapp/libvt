@@ -24,7 +24,7 @@ import typing as t
 import zlib
 
 if t.TYPE_CHECKING:
-    from libvt.config import Profile
+    from libvt.config import AmbiguousWidth, Profile
 
 
 class WidthRole(enum.IntEnum):
@@ -229,21 +229,21 @@ def init_cluster_state(cp: int, *, mode_2027: bool = True) -> int:
     return _pack_state(gcb, ri_odd, ep, incb_st, vs_b, has_sp, 0)
 
 
-def char_width(ch: str, *, ambiguous_width: int = 1) -> int:
+def char_width(ch: str, *, ambiguous_width: AmbiguousWidth = 1) -> int:
     """Return terminal column width (``0``, ``1``, or ``2``) for *ch*.
 
     Parameters
     ----------
     ch : str
         Single Unicode character to measure.
-    ambiguous_width : int
+    ambiguous_width : AmbiguousWidth
         Cell width assigned to ``East_Asian_Width=A`` Ambiguous characters
         excluding ``U+FFFD`` (``1`` Western default, ``2`` CJK legacy).
 
     Returns
     -------
     int
-        Column width in ``(0, 1, 2)``.
+        Column width in ``{0, 1, 2}``.
 
     References
     ----------
@@ -277,7 +277,7 @@ def step_cluster(
     mode_2027: bool,
     vs15_narrows: bool = True,
     vs16_always_wide: bool = False,
-    ambiguous_width: int = 1,
+    ambiguous_width: AmbiguousWidth = 1,
 ) -> tuple[bool, int, int]:
     """Evaluate UAX #29 continuation between *prev_state* and codepoint *cp*.
 

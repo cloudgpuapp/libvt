@@ -42,7 +42,8 @@ Streaming VT500 `Parser`, `CsiParams`, `Action` records, and `parse_sgr`.
 :::{grid-item-card} `libvt.config`, `profiles`, `events`, & `status`
 :link: config
 :link-type: doc
-`Profile` capability groups, host presets, `Policy`, `Limits`, `Event`, and `ProgramStatus`.
+`Profile` capability groups, host presets, `Policy`, `Limits`, `Event`, and
+`ProgramStatus`.
 :::
 
 :::{grid-item-card} `libvt.input` & `libvt.codec`
