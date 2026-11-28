@@ -46,11 +46,12 @@ def test_package_metadata_and_pep562_root_exports() -> None:
     assert __about__.__license__ == "MIT"
     assert libvt.__version__.startswith("0.0.")
     assert set(libvt.__all__) == _EXPECTED_ROOT_ALL
-    assert _EXPECTED_ROOT_ALL <= set(dir(libvt))
+    assert set(dir(libvt)) >= _EXPECTED_ROOT_ALL
     for name in _EXPECTED_ROOT_ALL:
         assert getattr(libvt, name) is not None
+    missing_attr = "AnsiColor"
     with pytest.raises(AttributeError, match="has no attribute 'AnsiColor'"):
-        getattr(libvt, "AnsiColor")
+        getattr(libvt, missing_attr)
 
 
 def test_import_libvt_and_pytest_plugin_leave_subsystems_unloaded() -> None:
