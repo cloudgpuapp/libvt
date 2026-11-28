@@ -431,9 +431,16 @@ def test_passive_observer_policy_clipboard_read_event_and_ground_state() -> None
         limits=Limits(max_reply_bytes=32),
         record_events=True,
     )
-    clip_t.feed(b"\x1b]52;p;?\x07")
+    clip_t.feed(
+        b"\x1b]52;p;?\x07\x1b]52;;?\x07\x1b]52;pc;?\x07"
+        b"\x1b]52;\x00\r\ninject;?\x07\x1b]52;\xff;?\x07\x1b]52;xyz;?\x07"
+    )
     assert clip_t.drain_replies() == b""
-    assert clip_t.drain_events() == (ClipboardReadRequested(selection="p"),)
+    assert clip_t.drain_events() == (
+        ClipboardReadRequested(selection="p"),
+        ClipboardReadRequested(selection="c"),
+        ClipboardReadRequested(selection="pc"),
+    )
 
     payload = b"\x1b]52;p;" + base64.b64encode(b"hi") + b"\x07"
     clip_t.enqueue_reply(payload)

@@ -1468,6 +1468,46 @@ def _parse_osc_rgb(spec: bytes) -> tuple[int, int, int] | None:
     return None
 
 
+_OSC52_SELECTION_BYTES: frozenset[int] = frozenset(b"cpqs01234567")
+
+
+def _parse_osc52_selection(raw: bytes) -> str | None:
+    r"""Validate an ``OSC 52`` selection designator token against ``[cpqs0-7]*``.
+
+    Parameters
+    ----------
+    raw : bytes
+        Bytes preceding the first ``;`` inside an ``OSC 52`` payload.
+
+    Returns
+    -------
+    str | None
+        Validated ASCII selection string (``"c"`` when *raw* is empty), or
+        ``None`` if *raw* exceeds ``16`` bytes or contains any byte outside
+        ``cpqs01234567``.
+
+    References
+    ----------
+    - `xterm Control Sequences — Manipulate Selection Data (OSC 52)
+      <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+    - `tmux/tmux input.c — input_osc_52 (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/input.c#L3376-L3392>`__
+
+    Examples
+    --------
+    >>> from libvt.terminal import _parse_osc52_selection
+    >>> _parse_osc52_selection(b""), _parse_osc52_selection(b"pc")
+    ('c', 'pc')
+    >>> _parse_osc52_selection(b"\x00evil"), _parse_osc52_selection(b"\xff")
+    (None, None)
+    """
+    if not raw:
+        return "c"
+    if len(raw) > 16 or any(b not in _OSC52_SELECTION_BYTES for b in raw):
+        return None
+    return raw.decode("ascii")
+
+
 def _hex_encode(text: str) -> str:
     return text.encode("utf-8").hex()
 
@@ -4881,9 +4921,13 @@ class Terminal:
                     spec_b = data[semi1 + 1 : semi2]
                     pos = semi2 + 1
                 if spec_b == b"?":
-                    if self._policy.allow_color_queries and (
-                        self._on_pty_write is not None
-                        or len(self._replies) + 24 <= self._limits.max_reply_bytes
+                    if (
+                        self._policy.emit_replies
+                        and self._policy.allow_color_queries
+                        and (
+                            self._on_pty_write is not None
+                            or len(self._replies) + 24 <= self._limits.max_reply_bytes
+                        )
                     ):
                         rgb_val = self._palette_overrides.get(pal_idx)
                         if rgb_val is None:
@@ -4957,9 +5001,13 @@ class Terminal:
                     spec_b = data[pos:semi]
                     pos = semi + 1
                 if spec_b == b"?":
-                    if self._policy.allow_color_queries and (
-                        self._on_pty_write is not None
-                        or len(self._replies) + 23 <= self._limits.max_reply_bytes
+                    if (
+                        self._policy.emit_replies
+                        and self._policy.allow_color_queries
+                        and (
+                            self._on_pty_write is not None
+                            or len(self._replies) + 23 <= self._limits.max_reply_bytes
+                        )
                     ):
                         cur_rgb = (
                             self._fg_rgb
@@ -5021,7 +5069,9 @@ class Terminal:
             semi = data.find(b";")
             if semi == -1:
                 return
-            sel = data[:semi].decode("ascii", errors="ignore") or "c"
+            sel = _parse_osc52_selection(data[:semi])
+            if sel is None:
+                return
             body = data[semi + 1 :]
             if body == b"?":
                 if self._policy.clipboard_read == ClipboardReadPolicy.EMIT_EVENT:
