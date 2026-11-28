@@ -6,6 +6,7 @@ import base64
 import binascii
 import collections
 import collections.abc
+import dataclasses
 import enum
 import html
 import itertools
@@ -58,6 +59,7 @@ from libvt.events import (
     Bell,
     ClipboardWrite,
     ColorSchemeQueried,
+    CwdSource,
     EraseCause,
     Event,
     InBandResize,
@@ -71,11 +73,13 @@ from libvt.events import (
     Rect,
     RenderHoldChanged,
     ScreenErased,
+    ShellCommandReported,
+    ShellPropertyChanged,
     SixelData,
     SixelGraphic,
     TitleChanged,
+    TitleTarget,
     UnhandledSequence,
-    WindowRenamed,
     WorkingDirectoryChanged,
 )
 from libvt.exc import ProtocolError
@@ -1278,10 +1282,13 @@ def _event_byte_cost(event: Event) -> int:
         return 64 + _utf8_len(event.selection) + _utf8_len(event.text)
     if isinstance(event, TitleChanged):
         return 64 + _utf8_len(event.title)
-    if isinstance(event, WindowRenamed):
-        return 64 + _utf8_len(event.name)
     if isinstance(event, WorkingDirectoryChanged):
         return 64 + _utf8_len(event.uri) + _utf8_len(event.path)
+    if isinstance(event, ShellCommandReported):
+        nonce_cost = _utf8_len(event.nonce) if event.nonce is not None else 0
+        return 64 + _utf8_len(event.command) + nonce_cost
+    if isinstance(event, ShellPropertyChanged):
+        return 64 + _utf8_len(event.name) + _utf8_len(event.value)
     if isinstance(event, ProgramStatusChanged):
         cost = 64 + _utf8_len(event.task_id)
         st = event.status
@@ -1310,7 +1317,15 @@ def _event_byte_cost(event: Event) -> int:
         ),
     ):
         return 64
-    t.assert_never(event)
+    cost = 64
+    if dataclasses.is_dataclass(event):
+        for fld in dataclasses.fields(event):
+            val = getattr(event, fld.name)
+            if isinstance(val, str):
+                cost += _utf8_len(val)
+            elif isinstance(val, (bytes, bytearray, memoryview)):
+                cost += len(val)
+    return cost
 
 
 def _parse_ascii_uint_bytes(raw: bytes, *, max_val: int) -> int | None:
@@ -1380,6 +1395,39 @@ def _parse_osc_rgb(spec: bytes) -> tuple[int, int, int] | None:
 
 def _hex_encode(text: str) -> str:
     return text.encode("utf-8").hex()
+
+
+def _unescape_osc_633(raw: str) -> str:
+    if "\\" not in raw:
+        return raw
+    out: list[str] = []
+    hex_buf = bytearray()
+    i = 0
+    n = len(raw)
+    while i < n:
+        if raw[i] == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt == "x" and i + 3 < n:
+                hv = _parse_ascii_hex(raw[i + 2 : i + 4])
+                if hv is not None:
+                    hex_buf.append(hv)
+                    i += 4
+                    continue
+            if hex_buf:
+                out.append(hex_buf.decode("utf-8", errors="replace"))
+                hex_buf.clear()
+            if nxt == "\\":
+                out.append("\\")
+                i += 2
+                continue
+        if hex_buf:
+            out.append(hex_buf.decode("utf-8", errors="replace"))
+            hex_buf.clear()
+        out.append(raw[i])
+        i += 1
+    if hex_buf:
+        out.append(hex_buf.decode("utf-8", errors="replace"))
+    return "".join(out)
 
 
 _TERMINFO_CAPS: dict[str, str] = {
@@ -1495,6 +1543,7 @@ class Terminal:
         self._cluster_len: int = 0
         self._pending_prepend: str = ""
         self._title: str = ""
+        self._icon_title: str = ""
         self._window_name: str = ""
         self._fg_rgb: tuple[int, int, int] = profile.queries.fg_rgb
         self._bg_rgb: tuple[int, int, int] = profile.queries.bg_rgb
@@ -1506,6 +1555,7 @@ class Terminal:
         self._prompt_zones: collections.deque[PromptZone] = collections.deque(
             maxlen=limits.max_prompt_zones,
         )
+        self._last_prompt_osc_code: int = 0
         self._status_store = ProgramStatusStore(
             max_records=limits.max_status_records,
         )
@@ -2175,6 +2225,7 @@ class Terminal:
                     updated_z.append(z)
             if changed_z:
                 self._prompt_zones.clear()
+                self._last_prompt_osc_code = 0
                 self._prompt_zones.extend(updated_z)
                 self._aux_revision += 1
         if not self._modes.is_set(Mode.DECAWM):
@@ -2293,7 +2344,9 @@ class Terminal:
                 self._saved_decsc = _SavedCursor(g_sets=def_g)
                 self._has_alt_saved = False
                 self._prompt_zones.clear()
+                self._last_prompt_osc_code = 0
             self._title = ""
+            self._icon_title = ""
             self._window_name = ""
             self._fg_rgb = self._profile.queries.fg_rgb
             self._bg_rgb = self._profile.queries.bg_rgb
@@ -4342,7 +4395,9 @@ class Terminal:
                 self._before_mutate()
                 self._title = self._title_stack.pop()
                 self._aux_revision += 1
-                self._emit_event(TitleChanged(title=self._title))
+                self._emit_event(
+                    TitleChanged(title=self._title, target=TitleTarget.WINDOW)
+                )
         else:
             self._unhandled("csi", f"CSI {ch_final}")
 
@@ -4355,32 +4410,47 @@ class Terminal:
         self._before_mutate()
         self._window_name = name
         self._aux_revision += 1
-        self._emit_event(WindowRenamed(name=name))
+        self._emit_event(TitleChanged(title=name, target=TitleTarget.TMUX_WINDOW_NAME))
 
-    def _update_cwd(self, raw_uri: str, *, from_osc7: bool = True) -> None:
+    def _update_cwd(
+        self,
+        raw_uri: str,
+        *,
+        source: CwdSource = CwdSource.OSC_7,
+    ) -> None:
         self._before_mutate()
         cleaned = raw_uri.strip()
         if not cleaned or "\x00" in cleaned:
             self._cwd = ""
             self._cwd_uri = ""
-            self._emit_event(WorkingDirectoryChanged(uri="", path=""))
+            self._emit_event(WorkingDirectoryChanged(uri="", path="", source=source))
             return
         safe_uri = sanitize_terminal_text(cleaned)
         self._cwd_uri = safe_uri
-        if not from_osc7 and not cleaned.startswith("file://"):
+        if source != CwdSource.OSC_7 and not cleaned.startswith("file://"):
             self._cwd = safe_uri
-            self._emit_event(WorkingDirectoryChanged(uri=safe_uri, path=safe_uri))
+            self._emit_event(
+                WorkingDirectoryChanged(
+                    uri=safe_uri,
+                    path=safe_uri,
+                    source=source,
+                )
+            )
             return
         try:
             parsed = urllib.parse.urlsplit(cleaned)
             raw_host = urllib.parse.unquote(parsed.hostname or "").lower()
         except ValueError:
             self._cwd = ""
-            self._emit_event(WorkingDirectoryChanged(uri=safe_uri, path=""))
+            self._emit_event(
+                WorkingDirectoryChanged(uri=safe_uri, path="", source=source)
+            )
             return
         if parsed.scheme.lower() != "file" or not parsed.path.startswith("/"):
             self._cwd = ""
-            self._emit_event(WorkingDirectoryChanged(uri=safe_uri, path=""))
+            self._emit_event(
+                WorkingDirectoryChanged(uri=safe_uri, path="", source=source)
+            )
             return
         allowed_hosts = (
             self._policy.osc7_hosts
@@ -4390,7 +4460,9 @@ class Terminal:
         raw_path = urllib.parse.unquote_to_bytes(parsed.path)
         if b"\x00" in raw_path:
             self._cwd = ""
-            self._emit_event(WorkingDirectoryChanged(uri=safe_uri, path=""))
+            self._emit_event(
+                WorkingDirectoryChanged(uri=safe_uri, path="", source=source)
+            )
             return
         try:
             decoded_path = os.fsdecode(raw_path)
@@ -4404,21 +4476,91 @@ class Terminal:
             WorkingDirectoryChanged(
                 uri=safe_uri,
                 path=sanitize_terminal_text(decoded_path),
+                source=source,
             ),
         )
 
+    def _record_prompt_mark(
+        self,
+        kind: PromptKind,
+        *,
+        osc_code: int,
+        exit_code: int | None,
+        is_continuation: bool,
+    ) -> None:
+        self._before_mutate()
+        scr = self._screens.active
+        if not self._screens.active_is_alt:
+            abs_r = self._screens.primary.scrolled_total + scr._cur_row
+            cur_c = scr._cur_col
+            if (
+                self._prompt_zones
+                and self._last_prompt_osc_code != 0
+                and self._last_prompt_osc_code != osc_code
+            ):
+                last = self._prompt_zones[-1]
+                if last.kind == kind and last.abs_row == abs_r and last.col == cur_c:
+                    self._last_prompt_osc_code = 0
+                    if last.exit_code is None and exit_code is not None:
+                        self._prompt_zones[-1] = PromptZone(
+                            kind=kind,
+                            abs_row=abs_r,
+                            col=cur_c,
+                            exit_code=exit_code,
+                        )
+                        self._aux_revision += 1
+                    if (
+                        kind == PromptKind.PROMPT_START
+                        and not is_continuation
+                        and self._status_store.on_prompt_start()
+                    ):
+                        self._aux_revision += 1
+                        self._emit_event(
+                            ProgramStatusChanged(status=self._status_store.most_urgent),
+                        )
+                    return
+            zone = PromptZone(
+                kind=kind,
+                abs_row=abs_r,
+                col=cur_c,
+                exit_code=exit_code,
+            )
+            self._prompt_zones.append(zone)
+            self._last_prompt_osc_code = osc_code
+            self._aux_revision += 1
+            self._step_event |= StopOn.PROMPT_MARK
+            self._emit_event(PromptMark(zone=zone))
+        if (
+            kind == PromptKind.PROMPT_START
+            and not is_continuation
+            and self._status_store.on_prompt_start()
+        ):
+            self._aux_revision += 1
+            self._emit_event(
+                ProgramStatusChanged(status=self._status_store.most_urgent),
+            )
+
     def _handle_osc(self, code: int, data: bytes, terminator: bytes) -> None:
         self._last_printed = ""
-        scr = self._screens.active
         out_term = b"\x07" if terminator == b"\x07" else b"\x1b\\"
 
-        if code in (0, 2):
+        if code == 0:
             self._before_mutate()
             text = data.decode("utf-8", errors="replace")
             self._title = text
-            self._emit_event(TitleChanged(title=text))
+            self._icon_title = text
+            self._emit_event(TitleChanged(title=text, target=TitleTarget.BOTH))
         elif code == 1:
-            return
+            self._before_mutate()
+            text = data.decode("utf-8", errors="replace")
+            self._icon_title = text
+            self._aux_revision += 1
+            self._emit_event(TitleChanged(title=text, target=TitleTarget.ICON))
+        elif code == 2:
+            self._before_mutate()
+            text = data.decode("utf-8", errors="replace")
+            self._title = text
+            self._emit_event(TitleChanged(title=text, target=TitleTarget.WINDOW))
         elif code == 4:
             if not data:
                 return
@@ -4459,7 +4601,10 @@ class Terminal:
                     break
                 self._palette_overrides[pal_idx] = parsed_pal
         elif code == 7:
-            self._update_cwd(data.decode("utf-8", errors="replace"), from_osc7=True)
+            self._update_cwd(
+                data.decode("utf-8", errors="replace"),
+                source=CwdSource.OSC_7,
+            )
         elif code == 8:
             text = data.decode("utf-8", errors="replace")
             sep = text.find(";")
@@ -4496,7 +4641,7 @@ class Terminal:
                             ProgramStatusChanged(status=status, task_id="")
                         )
             elif len(parts) >= 2 and parts[0] == "9":
-                self._update_cwd(";".join(parts[1:]), from_osc7=False)
+                self._update_cwd(";".join(parts[1:]), source=CwdSource.OSC_9_9)
         elif code in (10, 11, 12):
             if not data:
                 return
@@ -4594,7 +4739,6 @@ class Terminal:
             parts = text.split(";")
             raw_kind = parts[0][:1] if parts and parts[0] else ""
             if raw_kind in ("A", "B", "C", "D"):
-                self._before_mutate()
                 kind = PromptKind(raw_kind)
                 exit_code: int | None = None
                 is_continuation = any(p.strip() == "k=s" for p in parts[1:])
@@ -4604,27 +4748,47 @@ class Terminal:
                         min_val=-2_147_483_648,
                         max_val=2_147_483_647,
                     )
-                if not self._screens.active_is_alt:
-                    abs_r = self._screens.primary.scrolled_total + scr._cur_row
-                    zone = PromptZone(
-                        kind=kind,
-                        abs_row=abs_r,
-                        col=scr._cur_col,
-                        exit_code=exit_code,
+                self._record_prompt_mark(
+                    kind,
+                    osc_code=133,
+                    exit_code=exit_code,
+                    is_continuation=is_continuation,
+                )
+        elif code == 633:
+            text = data.decode("utf-8", errors="replace")
+            subcmd, sep0, rest = text.partition(";")
+            if subcmd in ("A", "B", "C", "D"):
+                parts = text.split(";")
+                kind = PromptKind(subcmd)
+                exit_code_633: int | None = None
+                is_cont_633 = any(p.strip() == "k=s" for p in parts[1:])
+                if kind == PromptKind.COMMAND_FINISHED and len(parts) >= 2:
+                    exit_code_633 = _parse_ascii_int(
+                        parts[1],
+                        min_val=-2_147_483_648,
+                        max_val=2_147_483_647,
                     )
-                    self._prompt_zones.append(zone)
-                    self._aux_revision += 1
-                    self._step_event |= StopOn.PROMPT_MARK
-                    self._emit_event(PromptMark(zone=zone))
-                if (
-                    kind == PromptKind.PROMPT_START
-                    and not is_continuation
-                    and self._status_store.on_prompt_start()
-                ):
-                    self._aux_revision += 1
-                    self._emit_event(
-                        ProgramStatusChanged(status=self._status_store.most_urgent),
-                    )
+                self._record_prompt_mark(
+                    kind,
+                    osc_code=633,
+                    exit_code=exit_code_633,
+                    is_continuation=is_cont_633,
+                )
+            elif subcmd == "E" and sep0:
+                cmd_raw, sep_n, nonce_raw = rest.partition(";")
+                command = _unescape_osc_633(cmd_raw)
+                nonce = _unescape_osc_633(nonce_raw) if sep_n and nonce_raw else None
+                self._emit_event(ShellCommandReported(command=command, nonce=nonce))
+            elif subcmd == "P" and sep0:
+                prop_k, sep_eq, prop_v_raw = rest.partition("=")
+                if sep_eq and prop_k:
+                    prop_v = _unescape_osc_633(prop_v_raw)
+                    if prop_k == "Cwd":
+                        self._update_cwd(prop_v, source=CwdSource.OSC_633_P)
+                    else:
+                        self._emit_event(
+                            ShellPropertyChanged(name=prop_k, value=prop_v)
+                        )
         elif code == 7501:
             if data == b"?":
                 cap = self._profile.identity.osc_7501_capabilities

@@ -41,18 +41,27 @@ populate the root task until a native `OSC 7501` payload arrives:
 and {attr}`~libvt.config.Identity.osc_7501_capabilities` is non-empty,
 independent of whether `on_event` or `record_events=True` is attached.
 
-## Semantic prompts (`OSC 133`)
+## Semantic prompts (`OSC 133` and `OSC 633`)
 
-`OSC 133` prompt markers record monotonic
+`OSC 133` and VS Code `OSC 633` (`A`–`D`) prompt markers record monotonic
 {attr}`~libvt.events.PromptZone.abs_row` indices across scrollback eviction so
 stored {attr}`~libvt.terminal.Terminal.prompt_zones` remain valid as output
-scrolls:
+scrolls, deduplicating paired `133` and `633` markers emitted at the same cell.
+`OSC 633 ; E` emits {class}`~libvt.events.ShellCommandReported` (unescaping
+`\xAB` and `\\` after splitting the optional nonce), and `OSC 633 ; P` routes
+`Cwd=` to {class}`~libvt.events.WorkingDirectoryChanged` while emitting
+{class}`~libvt.events.ShellPropertyChanged` for other properties:
 
 ```python
->>> term = libvt.Terminal(rows=2, cols=20, scrollback=10)
->>> term.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\nfile.py\r\n\x1b]133;D;0\x07")
+>>> term = libvt.Terminal(rows=2, cols=20, scrollback=10, record_events=True)
+>>> term.feed(b"\x1b]133;A\x07\x1b]633;A\x07$ \x1b]633;B\x07ls\r\nfile.py\r\n\x1b]633;D;0\x07")
 >>> [(z.kind.value, z.exit_code) for z in term.prompt_zones]
 [('A', None), ('B', None), ('D', 0)]
+>>> term.drain_events()  # doctest: +HIDE
+(...)
+>>> term.feed(b"\x1b]633;E;echo\\x3bhi;n1\x07")
+>>> term.drain_events()
+(ShellCommandReported(command='echo;hi', nonce='n1'),)
 ```
 
 ## Terminal queries and events
@@ -62,11 +71,11 @@ Queries (`DA1`/`DA2`, `DSR` `CSI 6 n`, `DECRQM`, `DECRQSS`, `XTVERSION`,
 color-scheme queries) write response bytes to
 {meth}`~libvt.terminal.Terminal.drain_replies` according to active
 {class}`~libvt.config.Profile` and {class}`~libvt.config.Policy` settings.
-Notifications (`OSC 0`/`2` title, `OSC 7` working directory, `OSC 52`
-clipboard, `OSC 133`, `OSC 7501`, `?2026`, and `DCS tmux;` passthrough) emit
-typed {data}`~libvt.events.Event` records to `on_event` or
-{meth}`~libvt.terminal.Terminal.drain_events`, while `OSC 8` hyperlinks attach
-to {attr}`Cell.hyperlink <libvt.screen.Cell.hyperlink>`.
+Notifications (`OSC 0`/`1`/`2` and `ESC k` title, `OSC 7` / `9;9` / `633;P`
+working directory, `OSC 52` clipboard, `OSC 133` / `633`, `OSC 7501`, `?2026`,
+and `DCS tmux;` passthrough) emit typed {class}`~libvt.events.Event` records to
+`on_event` or {meth}`~libvt.terminal.Terminal.drain_events`, while `OSC 8`
+hyperlinks attach to {attr}`Cell.hyperlink <libvt.screen.Cell.hyperlink>`.
 
 ## Keyboard, mouse, and focus encoding
 

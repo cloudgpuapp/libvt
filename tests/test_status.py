@@ -3,19 +3,32 @@
 from __future__ import annotations
 
 import base64
+import typing as t
+from dataclasses import dataclass
 
 import pytest
 
 import libvt
-from libvt.config import Policy, Profile, QueryBehavior
+import libvt.events as vt_events
+from libvt.config import Limits, Policy, Profile, QueryBehavior
 from libvt.events import (
+    Bell,
     ClipboardWrite,
     ColorSchemeQueried,
+    CwdSource,
+    Event,
     Passthrough,
     ProgramStatusChanged,
+    PromptKind,
+    PromptMark,
+    ShellCommandReported,
+    ShellPropertyChanged,
+    TitleChanged,
+    TitleTarget,
     WorkingDirectoryChanged,
 )
 from libvt.status import BlockKind, StatusState
+from libvt.terminal import StopOn
 
 
 def test_osc_7501_hierarchy_urgency_spoof_rejection_and_pruning() -> None:
@@ -225,6 +238,125 @@ def test_osc_133_osc_7_osc_52_queries_and_tmux_passthrough() -> None:
         cols=20,
         profile=libvt.TMUX_PROFILE,
         policy=Policy(strict=True),
+        record_events=True,
     )
     tmux_term.feed(b"\x1bkbuild-win\x1b\\OK\x1b]10;rgb:11/22/33\x1b\\\x1b]110\x1b\\")
     assert (tmux_term.text, tmux_term.window_name) == ("OK", "build-win")
+    assert (
+        TitleChanged(
+            title="build-win",
+            target=TitleTarget.TMUX_WINDOW_NAME,
+        )
+        in tmux_term.drain_events()
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
+class _CustomMuxEvent(Event):
+    pane_id: str
+    payload: bytes
+
+
+def test_open_event_base_titles_cwd_sources_and_osc_633() -> None:
+    """Open ``Event`` base, ``TitleTarget``, ``CwdSource``, and ``OSC 633``."""
+    assert not hasattr(vt_events, "WindowRenamed")
+
+    pos_ctor: t.Any = TitleChanged
+    with pytest.raises(TypeError):
+        pos_ctor("positional")
+
+    custom = _CustomMuxEvent(pane_id="%1", payload=b"abc")
+    assert isinstance(custom, Event)
+    bounded = libvt.Terminal(
+        rows=2,
+        cols=20,
+        record_events=True,
+        limits=Limits(max_events=4, max_event_bytes=256),
+    )
+    bounded._emit_event(custom)
+    bounded.feed(b"\x07")
+    drained_custom = bounded.drain_events()
+    assert drained_custom == (custom, Bell())
+    assert all(isinstance(ev, Event) for ev in drained_custom)
+
+    # TitleChanged targets: OSC 0 (BOTH), OSC 1 (ICON), OSC 2 (WINDOW), CSI 22/23 t.
+    term = libvt.Terminal(
+        rows=4,
+        cols=30,
+        policy=Policy(strict=True),
+        record_events=True,
+    )
+    term.feed(b"\x1b]0;both-t\x07\x1b[22t\x1b]1;icon-t\x07\x1b]2;win-t\x07\x1b[23t")
+    assert term.title == "both-t"
+    assert term.drain_events() == (
+        TitleChanged(title="both-t", target=TitleTarget.BOTH),
+        TitleChanged(title="icon-t", target=TitleTarget.ICON),
+        TitleChanged(title="win-t", target=TitleTarget.WINDOW),
+        TitleChanged(title="both-t", target=TitleTarget.WINDOW),
+    )
+
+    # CwdSource across OSC 7, OSC 9;9, and OSC 633;P;Cwd= (with \x3b escape).
+    term.feed(
+        b"\x1b]7;file://localhost/tmp/one\x07"
+        b"\x1b]9;9;/tmp/two\x07"
+        b"\x1b]633;P;Cwd=/tmp/dir\\x3bthree\x07"
+        b"\x1b]633;P;IsWindows=False\x07"
+    )
+    assert term.cwd == "/tmp/dir;three"
+    assert term.drain_events() == (
+        WorkingDirectoryChanged(
+            uri="file://localhost/tmp/one",
+            path="/tmp/one",
+            source=CwdSource.OSC_7,
+        ),
+        WorkingDirectoryChanged(
+            uri="/tmp/two",
+            path="/tmp/two",
+            source=CwdSource.OSC_9_9,
+        ),
+        WorkingDirectoryChanged(
+            uri="/tmp/dir;three",
+            path="/tmp/dir;three",
+            source=CwdSource.OSC_633_P,
+        ),
+        ShellPropertyChanged(name="IsWindows", value="False"),
+    )
+
+    # Dual OSC 133 + OSC 633 deduplication & exit_code backfill + 633;E escaping.
+    stream = (
+        b"\x1b]633;P;ContinuationPrompt=> \x07"
+        b"\x1b]633;E;printf \\\\x3b\\x3becho\\x0aok;nonce-7\x07"
+        b"\x1b]133;A\x07\x1b]633;A\x07$ "
+        b"\x1b]633;B\x07\x1b]133;B\x07cmd\r\n"
+        b"\x1b]633;C\x07out\r\n"
+        b"\x1b]633;D\x07\x1b]133;D;42\x07"
+        b"\x1b]633;F;subshell=1\x07"
+    )
+    # 633;P and 633;E must NOT trigger StopOn.PROMPT_MARK; 133;A stops first.
+    step1 = term.feed_until(stream, stop=StopOn.PROMPT_MARK)
+    assert step1.stopped_on == StopOn.PROMPT_MARK
+    # Next feed_until skips suppressed duplicate 633;A and stops on 633;B!
+    step2 = term.feed_until(
+        stream,
+        offset=step1.offset,
+        stop=StopOn.PROMPT_MARK,
+    )
+    assert step2.stopped_on == StopOn.PROMPT_MARK
+    term.feed(stream[step2.offset :])
+
+    assert [(z.kind, z.exit_code) for z in term.prompt_zones] == [
+        (PromptKind.PROMPT_START, None),
+        (PromptKind.COMMAND_START, None),
+        (PromptKind.COMMAND_EXECUTED, None),
+        (PromptKind.COMMAND_FINISHED, 42),
+    ]
+    evs = term.drain_events()
+    assert ShellPropertyChanged(name="ContinuationPrompt", value="> ") in evs
+    assert (
+        ShellCommandReported(
+            command="printf \\x3b;echo\nok",
+            nonce="nonce-7",
+        )
+        in evs
+    )
+    assert len([e for e in evs if isinstance(e, PromptMark)]) == 4
