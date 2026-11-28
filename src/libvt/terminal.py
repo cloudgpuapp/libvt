@@ -48,6 +48,7 @@ from libvt.config import (
     DEFAULT_POLICY,
     DEFAULT_PROFILE,
     Charset,
+    ClipboardReadPolicy,
     Limits,
     Policy,
     Profile,
@@ -55,6 +56,7 @@ from libvt.config import (
 )
 from libvt.events import (
     Bell,
+    ClipboardReadRequested,
     ClipboardWrite,
     ColorSchemeQueried,
     CwdSource,
@@ -1221,6 +1223,7 @@ def _utf8_len(text: str) -> int:
 _KNOWN_EVENT_TYPES: frozenset[type[Event]] = frozenset(
     {
         Bell,
+        ClipboardReadRequested,
         ClipboardWrite,
         ColorSchemeQueried,
         InBandResize,
@@ -1327,6 +1330,8 @@ def _known_event_byte_cost(event: KnownEvent) -> int:
         return 64 + len(event.command.payload) + ctrl_cost
     if isinstance(event, ClipboardWrite):
         return 64 + _utf8_len(event.selection) + _utf8_len(event.text)
+    if isinstance(event, ClipboardReadRequested):
+        return 64 + _utf8_len(event.selection)
     if isinstance(event, TitleChanged):
         return 64 + _utf8_len(event.title)
     if isinstance(event, WorkingDirectoryChanged):
@@ -1463,6 +1468,46 @@ def _parse_osc_rgb(spec: bytes) -> tuple[int, int, int] | None:
     return None
 
 
+_OSC52_SELECTION_BYTES: frozenset[int] = frozenset(b"cpqs01234567")
+
+
+def _parse_osc52_selection(raw: bytes) -> str | None:
+    r"""Validate an ``OSC 52`` selection designator token against ``[cpqs0-7]*``.
+
+    Parameters
+    ----------
+    raw : bytes
+        Bytes preceding the first ``;`` inside an ``OSC 52`` payload.
+
+    Returns
+    -------
+    str | None
+        Validated ASCII selection string (``"c"`` when *raw* is empty), or
+        ``None`` if *raw* exceeds ``16`` bytes or contains any byte outside
+        ``cpqs01234567``.
+
+    References
+    ----------
+    - `xterm Control Sequences — Manipulate Selection Data (OSC 52)
+      <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+    - `tmux/tmux input.c — input_osc_52 (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/input.c#L3376-L3392>`__
+
+    Examples
+    --------
+    >>> from libvt.terminal import _parse_osc52_selection
+    >>> _parse_osc52_selection(b""), _parse_osc52_selection(b"pc")
+    ('c', 'pc')
+    >>> _parse_osc52_selection(b"\x00evil"), _parse_osc52_selection(b"\xff")
+    (None, None)
+    """
+    if not raw:
+        return "c"
+    if len(raw) > 16 or any(b not in _OSC52_SELECTION_BYTES for b in raw):
+        return None
+    return raw.decode("ascii")
+
+
 def _hex_encode(text: str) -> str:
     return text.encode("utf-8").hex()
 
@@ -1580,6 +1625,7 @@ class Terminal:
         self._newline_mode: bool = newline_mode
         self._on_event = on_event
         self._on_pty_write = on_pty_write
+        self._on_reply_queued: collections.abc.Callable[[], None] | None = None
         self._record_events = record_events
         self._recorder = recorder
         self._events: collections.deque[Event] = collections.deque()
@@ -1717,6 +1763,32 @@ class Terminal:
     def parser_state(self) -> ParserState:
         """Return current :class:`~libvt.parser.ParserState`."""
         return self._parser.state
+
+    @property
+    def at_ground_state(self) -> bool:
+        r"""Return ``True`` when the parser is in ``GROUND`` with no pending UTF-8.
+
+        References
+        ----------
+        - `Paul Flo Williams — A parser for DEC's ANSI-compatible video terminals
+          <https://vt100.net/emu/dec_ansi_parser>`__
+        - `ghostty-org/ghostty src/terminal/Parser.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/Parser.zig#L15-L23>`__
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(rows=2, cols=10)
+        >>> term.feed(b"\xe6\x97")
+        >>> term.at_ground_state
+        False
+        >>> term.feed(b"\xa5")
+        >>> term.at_ground_state
+        True
+        """
+        return self._parser.at_ground_state and (
+            self._passthrough_parser is None or self._passthrough_parser.at_ground_state
+        )
 
     @property
     def recorder(self) -> FlightRecorder | None:
@@ -2173,6 +2245,50 @@ class Terminal:
         self._replies.clear()
         return out
 
+    def enqueue_reply(self, data: collections.abc.Buffer, /) -> None:
+        r"""Queue explicit host reply *data* onto :meth:`drain_replies`.
+
+        When ``on_pty_write`` was passed at construction, *data* forwards
+        synchronously to ``on_pty_write(bytes(data))`` instead of buffering.
+        Otherwise *data* appends to :meth:`drain_replies` (waking an attached
+        :mod:`libvt.aio` session writer if present), or is dropped in full if
+        buffering it would exceed :attr:`~libvt.config.Limits.max_reply_bytes`.
+        Works regardless of :attr:`~libvt.config.Policy.emit_replies`.
+
+        Parameters
+        ----------
+        data : collections.abc.Buffer
+            Wire-formatted response bytes supplied by the host driver (such as
+            an ``OSC 52`` clipboard payload answering
+            :class:`~libvt.events.ClipboardReadRequested`).
+
+        References
+        ----------
+        - `xterm Control Sequences — Manipulate Selection Data (OSC 52)
+          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+        - `tmux/tmux input.c — input_osc_52_reply (3.8)
+          <https://github.com/tmux/tmux/blob/3.8/input.c#L3341-L3412>`__
+
+        Examples
+        --------
+        >>> from libvt.config import Policy
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(policy=Policy(emit_replies=False))
+        >>> term.enqueue_reply(b"\x1b]52;c;aGVsbG8=\x1b\\")
+        >>> term.drain_replies()
+        b'\x1b]52;c;aGVsbG8=\x1b\\'
+        """
+        payload = bytes(data)
+        if not payload:
+            return
+        if self._on_pty_write is not None:
+            self._on_pty_write(payload)
+            return
+        if len(self._replies) + len(payload) <= self._limits.max_reply_bytes:
+            self._replies.extend(payload)
+            if self._on_reply_queued is not None:
+                self._on_reply_queued()
+
     def encode(self, event: InputEvent, /) -> bytes:
         """Encode *event* into outbound PTY bytes using active terminal modes."""
         return encode_input(
@@ -2225,6 +2341,19 @@ class Terminal:
             )
 
     def _emit_reply(self, payload: bytes) -> None:
+        r"""Append automatic terminal reply *payload* when ``Policy.emit_replies``.
+
+        Examples
+        --------
+        >>> from libvt.config import Policy
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(policy=Policy(emit_replies=False))
+        >>> term.feed(b"\x1b[5n")
+        >>> term.drain_replies()
+        b''
+        """
+        if not self._policy.emit_replies or not payload:
+            return
         if self._on_pty_write is not None:
             self._on_pty_write(payload)
             return
@@ -3971,6 +4100,10 @@ class Terminal:
             self._sync_pen_cache()
             return
 
+        # DECRQCRA: CSI Pid ; Pp ; Pt ; Pl ; Pb ; Pr * y (dispatched no-op)
+        if prefix == 0 and intermediates == b"*" and final == ord("y"):
+            return
+
         if intermediates:
             inter_s = intermediates.decode("ascii", errors="replace")
             pfx_s = chr(prefix) if prefix else ""
@@ -4801,9 +4934,13 @@ class Terminal:
                     spec_b = data[semi1 + 1 : semi2]
                     pos = semi2 + 1
                 if spec_b == b"?":
-                    if self._policy.allow_color_queries and (
-                        self._on_pty_write is not None
-                        or len(self._replies) + 24 <= self._limits.max_reply_bytes
+                    if (
+                        self._policy.emit_replies
+                        and self._policy.allow_color_queries
+                        and (
+                            self._on_pty_write is not None
+                            or len(self._replies) + 24 <= self._limits.max_reply_bytes
+                        )
                     ):
                         rgb_val = self._palette_overrides.get(pal_idx)
                         if rgb_val is None:
@@ -4877,9 +5014,13 @@ class Terminal:
                     spec_b = data[pos:semi]
                     pos = semi + 1
                 if spec_b == b"?":
-                    if self._policy.allow_color_queries and (
-                        self._on_pty_write is not None
-                        or len(self._replies) + 23 <= self._limits.max_reply_bytes
+                    if (
+                        self._policy.emit_replies
+                        and self._policy.allow_color_queries
+                        and (
+                            self._on_pty_write is not None
+                            or len(self._replies) + 23 <= self._limits.max_reply_bytes
+                        )
                     ):
                         cur_rgb = (
                             self._fg_rgb
@@ -4941,11 +5082,13 @@ class Terminal:
             semi = data.find(b";")
             if semi == -1:
                 return
-            sel = data[:semi].decode("ascii", errors="ignore") or "c"
+            sel = _parse_osc52_selection(data[:semi])
+            if sel is None:
+                return
             body = data[semi + 1 :]
             if body == b"?":
-                if self._policy.allow_clipboard_read:
-                    self._emit_reply(f"\x1b]52;{sel};\x1b\\".encode("ascii"))
+                if self._policy.clipboard_read == ClipboardReadPolicy.EMIT_EVENT:
+                    self._emit_event(ClipboardReadRequested(selection=sel))
                 return
             if self._policy.allow_clipboard_write:
                 try:

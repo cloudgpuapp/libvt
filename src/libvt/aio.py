@@ -270,6 +270,41 @@ class AsyncTerminalStream:
         self._sync_timer_gen: int | None = None
         self._last_committed_gen: int = self.terminal.committed_generation
         self._task: asyncio.Task[None] | None = None
+        if self.terminal._on_reply_queued is None:
+            self.terminal._on_reply_queued = self._flush_terminal_replies
+
+    def _flush_terminal_replies(self) -> None:
+        r"""Flush out-of-band :meth:`~libvt.terminal.Terminal.enqueue_reply` bytes.
+
+        References
+        ----------
+        - `xterm Control Sequences — Manipulate Selection Data (OSC 52)
+          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+
+        Examples
+        --------
+        >>> import asyncio
+        >>> from libvt.aio import AsyncTerminalStream
+        >>> async def _demo() -> bytes:
+        ...     buf = bytearray()
+        ...     class _W:
+        ...         def write(self, data: bytes, /) -> None: buf.extend(data)
+        ...         async def drain(self) -> None: pass
+        ...         def close(self) -> None: pass
+        ...         async def wait_closed(self) -> None: pass
+        ...     stream = AsyncTerminalStream(asyncio.StreamReader(), _W())
+        ...     stream.terminal.enqueue_reply(b"\x1b]52;c;aGk=\x07")
+        ...     await stream.aclose()
+        ...     return bytes(buf)
+        >>> asyncio.run(_demo())
+        b'\x1b]52;c;aGk=\x07'
+        """
+        if self._closed or self.writer is None:
+            return
+        replies = self.terminal.drain_replies()
+        if replies:
+            with contextlib.suppress(OSError, RuntimeError):
+                self.writer.write(replies)
 
     @property
     def eof(self) -> bool:
@@ -382,6 +417,8 @@ class AsyncTerminalStream:
                 with contextlib.suppress(OSError):
                     await self.writer.wait_closed()
         finally:
+            if self.terminal._on_reply_queued == self._flush_terminal_replies:
+                self.terminal._on_reply_queued = None
             self._task = None
             self._cancel_sync_timer()
             self.terminal.expire_synchronized_output()
@@ -591,6 +628,27 @@ class PtySession:
         self._sync_timer_gen: int | None = None
         self._last_committed_gen: int = self.terminal.committed_generation
         self._loop: asyncio.AbstractEventLoop | None = None
+        if self.terminal._on_reply_queued is None:
+            self.terminal._on_reply_queued = self._flush_terminal_replies
+
+    def _flush_terminal_replies(self) -> None:
+        """Enqueue out-of-band terminal replies onto the PTY write FIFO.
+
+        References
+        ----------
+        - `xterm Control Sequences — Manipulate Selection Data (OSC 52)
+          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+
+        Examples
+        --------
+        >>> hasattr(PtySession, "_flush_terminal_replies")
+        True
+        """
+        if self._closed or self._fd_closed:
+            return
+        replies = self.terminal.drain_replies()
+        if replies:
+            self._enqueue_write(replies, is_reply=True)
 
     @property
     def eof(self) -> bool:
@@ -1032,6 +1090,8 @@ class PtySession:
             raise
         finally:
             was_closed = self._closed
+            if self.terminal._on_reply_queued == self._flush_terminal_replies:
+                self.terminal._on_reply_queued = None
             self._cancel_sync_timer()
             self._remove_reader()
             self._remove_writer()

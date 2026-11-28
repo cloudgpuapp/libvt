@@ -21,6 +21,7 @@ if t.TYPE_CHECKING:
     from libvt.contrib.tmux.control import unescape_tmux_control_output
     from libvt.contrib.tmux.profile import (
         TMUX_CAPTURE_POLICY,
+        TMUX_OBSERVER_POLICY,
         TMUX_PROFILE,
         parse_tmux_version,
         tmux_profile,
@@ -31,6 +32,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "CaptureInput": ("libvt.contrib.tmux.capture", "CaptureInput"),
     "TMUX_CAPTURE_POLICY": ("libvt.contrib.tmux.profile", "TMUX_CAPTURE_POLICY"),
     "TMUX_METADATA_FORMAT": ("libvt.contrib.tmux.capture", "TMUX_METADATA_FORMAT"),
+    "TMUX_OBSERVER_POLICY": ("libvt.contrib.tmux.profile", "TMUX_OBSERVER_POLICY"),
     "TMUX_PROFILE": ("libvt.contrib.tmux.profile", "TMUX_PROFILE"),
     "TmuxCaptureCommand": ("libvt.contrib.tmux.capture", "TmuxCaptureCommand"),
     "TmuxCaptureResult": ("libvt.contrib.tmux.capture", "TmuxCaptureResult"),
@@ -53,6 +55,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
 __all__ = [
     "TMUX_CAPTURE_POLICY",
     "TMUX_METADATA_FORMAT",
+    "TMUX_OBSERVER_POLICY",
     "TMUX_PROFILE",
     "CaptureCompleteness",
     "CaptureInput",

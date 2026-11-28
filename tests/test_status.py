@@ -10,10 +10,17 @@ import pytest
 
 import libvt
 import libvt.events as vt_events
-from libvt.config import Limits, Policy, Profile, QueryBehavior
-from libvt.contrib.tmux.profile import TMUX_PROFILE
+from libvt.config import (
+    ClipboardReadPolicy,
+    Limits,
+    Policy,
+    Profile,
+    QueryBehavior,
+)
+from libvt.contrib.tmux.profile import TMUX_OBSERVER_POLICY, TMUX_PROFILE
 from libvt.events import (
     Bell,
+    ClipboardReadRequested,
     ClipboardWrite,
     ColorSchemeQueried,
     CwdSource,
@@ -390,3 +397,76 @@ def test_open_event_base_titles_cwd_sources_and_osc_633() -> None:
     )
     assert zero_z.program_status is not None
     assert len([e for e in zero_z.drain_events() if isinstance(e, PromptMark)]) == 1
+
+
+def test_passive_observer_policy_clipboard_read_event_and_ground_state() -> None:
+    """``emit_replies=False``, ``ClipboardReadPolicy``, and ``at_ground_state``."""
+    obs = libvt.Terminal(
+        rows=4,
+        cols=20,
+        policy=TMUX_OBSERVER_POLICY,
+        record_events=True,
+    )
+    obs.feed(
+        b"OK\x1b[c\x1b[>c\x1b[5n\x1b[6n\x1b[>q\x1b[?2026$p\x1bP$qm\x1b\\"
+        b"\x1bP+q544e\x1b\\\x1b]4;1;?\x07\x1b]10;?\x07\x1b]7501;?\x07"
+        b"\x1b[?996n\x1b[?2048h"
+    )
+    obs.resize(rows=5, cols=22)
+    assert obs.text == "OK"
+    assert obs.drain_replies() == b""
+    obs_events = obs.drain_events()
+    assert any(isinstance(e, ColorSchemeQueried) for e in obs_events)
+    assert any(isinstance(e, libvt.InBandResize) for e in obs_events)
+
+    # ClipboardReadPolicy.EMIT_EVENT emits ClipboardReadRequested with 0 reply bytes;
+    # enqueue_reply() delivers host-supplied bytes explicitly (bounded by limits).
+    clip_t = libvt.Terminal(
+        rows=2,
+        cols=16,
+        policy=Policy(
+            emit_replies=False,
+            clipboard_read=ClipboardReadPolicy.EMIT_EVENT,
+        ),
+        limits=Limits(max_reply_bytes=32),
+        record_events=True,
+    )
+    clip_t.feed(
+        b"\x1b]52;p;?\x07\x1b]52;;?\x07\x1b]52;pc;?\x07"
+        b"\x1b]52;\x00\r\ninject;?\x07\x1b]52;\xff;?\x07\x1b]52;xyz;?\x07"
+    )
+    assert clip_t.drain_replies() == b""
+    assert clip_t.drain_events() == (
+        ClipboardReadRequested(selection="p"),
+        ClipboardReadRequested(selection="c"),
+        ClipboardReadRequested(selection="pc"),
+    )
+
+    payload = b"\x1b]52;p;" + base64.b64encode(b"hi") + b"\x07"
+    clip_t.enqueue_reply(payload)
+    clip_t.enqueue_reply(b"x" * 64)
+    assert clip_t.drain_replies() == payload
+
+    # Parser.at_ground_state and Terminal.at_ground_state across CSI, OSC, and UTF-8.
+    gt = libvt.Terminal(rows=2, cols=10)
+    assert gt.at_ground_state is True
+    gt.feed(b"\x1b[31")
+    assert gt.at_ground_state is False
+    gt.feed(b"m")
+    assert gt.at_ground_state is True
+    utf8_bytes = "日".encode()
+    gt.feed(utf8_bytes[:1])
+    assert gt.at_ground_state is False
+    gt.feed(utf8_bytes[1:])
+    assert gt.at_ground_state is True
+
+    pt = libvt.Terminal(rows=2, cols=10, policy=Policy(allow_passthrough=True))
+    pt.feed(b"\x1bPtmux;\x1b\x1b[31\x1b\\")
+    assert pt.at_ground_state is False
+    pt.feed(b"\x1bPtmux;m\x1b\\")
+    assert pt.at_ground_state is True
+
+    # DECRQCRA (CSI * y) is a dispatched no-op even under Policy(strict=True).
+    strict_t = libvt.Terminal(rows=2, cols=10, policy=Policy(strict=True))
+    strict_t.feed(b"\x1b[1;1;1;1;2;2*y")
+    assert strict_t.drain_replies() == b""

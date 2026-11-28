@@ -701,6 +701,30 @@ class Parser:
         """Return ``True`` when an incomplete multi-byte UTF-8 sequence is buffered."""
         return self._utf8_pending
 
+    @property
+    def at_ground_state(self) -> bool:
+        r"""Return ``True`` when in ``GROUND`` with no partial UTF-8 bytes pending.
+
+        References
+        ----------
+        - `Paul Flo Williams — A parser for DEC's ANSI-compatible video terminals
+          <https://vt100.net/emu/dec_ansi_parser>`__
+        - `ghostty-org/ghostty src/terminal/Parser.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/Parser.zig#L15-L23>`__
+
+        Examples
+        --------
+        >>> from libvt.parser import Parser
+        >>> p = Parser()
+        >>> _ = p.feed(b"\x1b[")
+        >>> p.at_ground_state
+        False
+        >>> _ = p.feed(b"0m")
+        >>> p.at_ground_state
+        True
+        """
+        return self._state == ParserState.GROUND and not self._utf8_pending
+
     def reset(self) -> None:
         """Reset parser state and clear buffered partial sequences."""
         self._state = ParserState.GROUND

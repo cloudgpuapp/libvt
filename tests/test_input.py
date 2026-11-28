@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 import libvt
-from libvt.config import Policy
+from libvt.config import ClipboardReadPolicy, Policy
 from libvt.exc import UnsafePasteError
 from libvt.input import (
     FocusEvent,
@@ -63,7 +63,8 @@ def test_paste_event_fail_closed_and_sanitizer() -> None:
 
     sanitized = term.encode(PasteEvent("hi\x1b[20\x1b[201~1~", sanitize=True))
     assert sanitized == b"\x1b[200~hi[20[201~1~\x1b[201~"
-    assert Policy().allow_clipboard_read is False
+    assert Policy().clipboard_read == ClipboardReadPolicy.IGNORE
+    assert not hasattr(Policy(), "allow_checksum_report")
     assert Policy().allow_passthrough is False
 
 

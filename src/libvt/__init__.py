@@ -32,6 +32,7 @@ from libvt.config import (
     DEFAULT_PROFILE,
     AmbiguousWidth,
     Charset,
+    ClipboardReadPolicy,
     ColorScheme,
     Identity,
     InputBehavior,
@@ -46,6 +47,7 @@ from libvt.config import (
 )
 from libvt.events import (
     Bell,
+    ClipboardReadRequested,
     ClipboardWrite,
     ColorSchemeQueried,
     CwdSource,
@@ -167,6 +169,8 @@ __all__ = [
     "BlockKind",
     "Cell",
     "Charset",
+    "ClipboardReadPolicy",
+    "ClipboardReadRequested",
     "ClipboardWrite",
     "Color",
     "ColorScheme",
