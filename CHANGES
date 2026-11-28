@@ -124,7 +124,8 @@ foreground/background/cursor RGBs, `OSC 4` palette overrides, and DEC mode `?5`
 `?2026` synchronized updates and rendered in {class}`~libvt.terminal.Formatter`
 HTML and VT output. {meth}`~libvt.terminal.Terminal.set_theme` updates host
 theme defaults without clobbering guest `OSC 4` / `OSC 10`–`12` overrides and
-emits `CSI ? 997 ; Ps n` when `?2031` is enabled.
+emits `CSI ? 997 ; Ps n` when `?2031`
+({attr}`~libvt.modes.Mode.COLOR_SCHEME_UPDATES`) is enabled.
 
 #### Passive observer policy, `OSC 52` read events, and `at_ground_state` (#40)
 
