@@ -1725,7 +1725,26 @@ class Terminal:
 
     @property
     def at_ground_state(self) -> bool:
-        """Return ``True`` when the parser is in ``GROUND`` with no pending UTF-8."""
+        r"""Return ``True`` when the parser is in ``GROUND`` with no pending UTF-8.
+
+        References
+        ----------
+        - `Paul Flo Williams — A parser for DEC's ANSI-compatible video terminals
+          <https://vt100.net/emu/dec_ansi_parser>`__
+        - `ghostty-org/ghostty src/terminal/Parser.zig (v1.4.0)
+          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/Parser.zig#L15-L23>`__
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(rows=2, cols=10)
+        >>> term.feed(b"\xe6\x97")
+        >>> term.at_ground_state
+        False
+        >>> term.feed(b"\xa5")
+        >>> term.at_ground_state
+        True
+        """
         return self._parser.at_ground_state
 
     @property
@@ -2184,7 +2203,7 @@ class Terminal:
         return out
 
     def enqueue_reply(self, data: collections.abc.Buffer, /) -> None:
-        """Queue explicit host reply *data* onto :meth:`drain_replies`.
+        r"""Queue explicit host reply *data* onto :meth:`drain_replies`.
 
         Parameters
         ----------
@@ -2193,6 +2212,22 @@ class Terminal:
             an ``OSC 52`` clipboard payload answering
             :class:`~libvt.events.ClipboardReadRequested`), bounded by
             :attr:`~libvt.config.Limits.max_reply_bytes` when buffered.
+
+        References
+        ----------
+        - `xterm Control Sequences — Manipulate Selection Data (OSC 52)
+          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+        - `tmux/tmux input.c — input_osc_52_reply (3.8)
+          <https://github.com/tmux/tmux/blob/3.8/input.c#L3341-L3412>`__
+
+        Examples
+        --------
+        >>> from libvt.config import Policy
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(policy=Policy(emit_replies=False))
+        >>> term.enqueue_reply(b"\x1b]52;c;aGVsbG8=\x1b\\")
+        >>> term.drain_replies()
+        b'\x1b]52;c;aGVsbG8=\x1b\\'
         """
         payload = bytes(data)
         if not payload:
@@ -2255,6 +2290,17 @@ class Terminal:
             )
 
     def _emit_reply(self, payload: bytes) -> None:
+        r"""Append automatic terminal reply *payload* when ``Policy.emit_replies``.
+
+        Examples
+        --------
+        >>> from libvt.config import Policy
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(policy=Policy(emit_replies=False))
+        >>> term.feed(b"\x1b[5n")
+        >>> term.drain_replies()
+        b''
+        """
         if not self._policy.emit_replies or not payload:
             return
         if self._on_pty_write is not None:

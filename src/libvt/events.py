@@ -231,7 +231,7 @@ class ClipboardWrite(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True, match_args=False)
 class ClipboardReadRequested(Event):
-    """Emitted when ``OSC 52 ; <selection> ; ?`` queries clipboard contents.
+    r"""Emitted when ``OSC 52 ; <selection> ; ?`` queries clipboard contents.
 
     Emitted only when :attr:`~libvt.config.Policy.clipboard_read` is
     :attr:`~libvt.config.ClipboardReadPolicy.EMIT_EVENT`; ``libvt`` never
@@ -241,6 +241,27 @@ class ClipboardReadRequested(Event):
     ----------
     selection : str
         Requested clipboard selection target(s) (e.g. ``"c"`` or ``"p"``).
+
+    References
+    ----------
+    - `xterm Control Sequences — Manipulate Selection Data (OSC 52)
+      <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+    - `ghostty-org/ghostty clipboard_operation.zig (v1.4.0)
+      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/osc/parsers/clipboard_operation.zig#L24-L45>`__
+    - `tmux/tmux input.c (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/input.c#L3395-L3398>`__
+
+    Examples
+    --------
+    >>> from libvt.config import ClipboardReadPolicy, Policy
+    >>> from libvt.terminal import Terminal
+    >>> term = Terminal(
+    ...     policy=Policy(clipboard_read=ClipboardReadPolicy.EMIT_EVENT),
+    ...     record_events=True,
+    ... )
+    >>> term.feed(b"\x1b]52;c;?\x07")
+    >>> term.drain_events()
+    (ClipboardReadRequested(selection='c'),)
     """
 
     selection: str
