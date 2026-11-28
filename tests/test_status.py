@@ -452,3 +452,9 @@ def test_passive_observer_policy_clipboard_read_event_and_ground_state() -> None
     assert gt.at_ground_state is False
     gt.feed(utf8_bytes[1:])
     assert gt.at_ground_state is True
+
+    pt = libvt.Terminal(rows=2, cols=10, policy=Policy(allow_passthrough=True))
+    pt.feed(b"\x1bPtmux;\x1b\x1b[31\x1b\\")
+    assert pt.at_ground_state is False
+    pt.feed(b"\x1bPtmux;m\x1b\\")
+    assert pt.at_ground_state is True

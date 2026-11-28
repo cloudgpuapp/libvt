@@ -1745,7 +1745,9 @@ class Terminal:
         >>> term.at_ground_state
         True
         """
-        return self._parser.at_ground_state
+        return self._parser.at_ground_state and (
+            self._passthrough_parser is None or self._passthrough_parser.at_ground_state
+        )
 
     @property
     def recorder(self) -> FlightRecorder | None:
