@@ -286,13 +286,21 @@ def test_open_event_base_titles_cwd_sources_and_osc_633() -> None:
         policy=Policy(strict=True),
         record_events=True,
     )
-    term.feed(b"\x1b]0;both-t\x07\x1b[22t\x1b]1;icon-t\x07\x1b]2;win-t\x07\x1b[23t")
-    assert term.title == "both-t"
+    term.feed(
+        b"\x1b]0;both-t\x07\x1b[22t\x1b]1;icon-t\x07\x1b]2;win-t\x07\x1b[23t"
+        b"\x1b]1;icon-s\x07\x1b[22;1t\x1b]2;win-keep\x07\x1b]1;icon-tmp\x07"
+        b"\x1b[23;1t\x1b[22;99t\x1b[23;99t"
+    )
+    assert (term.title, term.icon_title) == ("win-keep", "icon-s")
     assert term.drain_events() == (
         TitleChanged(title="both-t", target=TitleTarget.BOTH),
         TitleChanged(title="icon-t", target=TitleTarget.ICON),
         TitleChanged(title="win-t", target=TitleTarget.WINDOW),
-        TitleChanged(title="both-t", target=TitleTarget.WINDOW),
+        TitleChanged(title="both-t", target=TitleTarget.BOTH),
+        TitleChanged(title="icon-s", target=TitleTarget.ICON),
+        TitleChanged(title="win-keep", target=TitleTarget.WINDOW),
+        TitleChanged(title="icon-tmp", target=TitleTarget.ICON),
+        TitleChanged(title="icon-s", target=TitleTarget.ICON),
     )
 
     # CwdSource across OSC 7, OSC 9;9, and OSC 633;P;Cwd= (with \x3b escape).

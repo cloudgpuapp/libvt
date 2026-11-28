@@ -1585,6 +1585,7 @@ class Terminal:
         self._cursor_rgb: tuple[int, int, int] = profile.queries.cursor_rgb
         self._palette_overrides: dict[int, tuple[int, int, int]] = {}
         self._title_stack: list[str] = []
+        self._icon_title_stack: list[str] = []
         self._cwd: str = ""
         self._cwd_uri: str = ""
         self._prompt_zones: collections.deque[PromptZone] = collections.deque(
@@ -1721,6 +1722,30 @@ class Terminal:
     def title(self) -> str:
         """Return window title set by ``OSC 0`` / ``OSC 2``."""
         return self._title
+
+    @property
+    def icon_title(self) -> str:
+        r"""Return icon title set by ``OSC 0`` / ``OSC 1`` or ``CSI 23 ; 1 t``.
+
+        Returns
+        -------
+        str
+            Current icon/tab title string (``""`` initially and after ``RIS``).
+
+        References
+        ----------
+        - `xterm Control Sequences — Operating System Controls (OSC 0 / 1)
+          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(rows=2, cols=20)
+        >>> term.feed(b"\x1b]1;my-icon\x07\x1b]2;my-win\x07")
+        >>> (term.icon_title, term.title)
+        ('my-icon', 'my-win')
+        """
+        return self._icon_title
 
     @property
     def window_name(self) -> str:
@@ -2388,6 +2413,7 @@ class Terminal:
             self._cursor_rgb = self._profile.queries.cursor_rgb
             self._palette_overrides.clear()
             self._title_stack.clear()
+            self._icon_title_stack.clear()
             self._cwd = ""
             self._cwd_uri = ""
             self._status_store.reset()
@@ -4423,16 +4449,60 @@ class Terminal:
                     ch for ch in self._title if " " <= ch <= "~" and ch != "\\"
                 )
                 self._emit_reply(f"\x1b]l{safe_title}\x1b\\".encode("ascii"))
-            elif op == 22:  # push title onto stack
-                if len(self._title_stack) < 16:
+            elif op == 22:  # push icon/window title onto stack
+                sub_op = params.raw_or_default(1, 0)
+                if sub_op in (0, 1) and len(self._icon_title_stack) < 16:
+                    self._icon_title_stack.append(self._icon_title)
+                if sub_op in (0, 2) and len(self._title_stack) < 16:
                     self._title_stack.append(self._title)
-            elif op == 23 and self._title_stack:  # pop title from stack
-                self._before_mutate()
-                self._title = self._title_stack.pop()
-                self._aux_revision += 1
-                self._emit_event(
-                    TitleChanged(title=self._title, target=TitleTarget.WINDOW)
-                )
+            elif op == 23:  # pop icon/window title from stack
+                sub_op = params.raw_or_default(1, 0)
+                if sub_op == 0:
+                    pop_icon = bool(self._icon_title_stack)
+                    pop_win = bool(self._title_stack)
+                    if pop_icon or pop_win:
+                        self._before_mutate()
+                        if pop_icon:
+                            self._icon_title = self._icon_title_stack.pop()
+                        if pop_win:
+                            self._title = self._title_stack.pop()
+                        self._aux_revision += 1
+                        if pop_icon and pop_win and self._icon_title == self._title:
+                            self._emit_event(
+                                TitleChanged(
+                                    title=self._title,
+                                    target=TitleTarget.BOTH,
+                                )
+                            )
+                        else:
+                            if pop_icon:
+                                self._emit_event(
+                                    TitleChanged(
+                                        title=self._icon_title,
+                                        target=TitleTarget.ICON,
+                                    )
+                                )
+                            if pop_win:
+                                self._emit_event(
+                                    TitleChanged(
+                                        title=self._title,
+                                        target=TitleTarget.WINDOW,
+                                    )
+                                )
+                elif sub_op == 1 and self._icon_title_stack:
+                    self._before_mutate()
+                    self._icon_title = self._icon_title_stack.pop()
+                    self._aux_revision += 1
+                    self._emit_event(
+                        TitleChanged(title=self._icon_title, target=TitleTarget.ICON)
+                    )
+                elif sub_op == 2 and self._title_stack:
+                    self._before_mutate()
+                    self._title = self._title_stack.pop()
+                    self._aux_revision += 1
+                    self._emit_event(
+                        TitleChanged(title=self._title, target=TitleTarget.WINDOW)
+                    )
         else:
             self._unhandled("csi", f"CSI {ch_final}")
 
