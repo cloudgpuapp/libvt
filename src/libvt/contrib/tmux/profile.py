@@ -144,6 +144,11 @@ def tmux_profile(
             decrqss_enabled=at_least_3_6,
             xtgettcap_enabled=False,
             kitty_keyboard_query_enabled=False,
+            xtsmgraphics_enabled=sixel,
+            xtsmgraphics_geometry_enabled=False,
+            xtsmgraphics_set_enabled=False,
+            sixel_color_registers=1_024,
+            max_sixel_color_registers=1_024,
         ),
         screen=ScreenBehavior(
             pending_wrap_phantom_col=True,

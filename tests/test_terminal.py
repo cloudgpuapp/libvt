@@ -814,20 +814,61 @@ def test_osc_palette_dynamic_colors_decrqm_xtsmgraphics_and_notifications() -> N
         b"\x1b]12;rgb:abab/cdcd/efef\x07\x1b]12;rgb:e5e5/e5e5/e5e5\x07"
     )
 
-    # DECRQM unknown modes return 0; XTSMGRAPHICS replies ?Pi;3S before DA1 sentinel.
+    # DECRQM unknown modes return 0; stateful XTSMGRAPHICS replies ?Pi;0;...S.
     term.feed(
         b"\x1b[4$p\x1b[99$p\x1b[?2026$p\x1b[?9999$p"
         b"\x1b[>1$p\x1b[?1;2$p"
-        b"\x1b[?1;1;0S\x1b[?2;3;800;600S\x1b[c"
+        b"\x1b[?1;1;0S\x1b[?2;3;800;600S\x1b[?2;1;0S\x1b[?3;1;0S\x1b[c"
     )
     assert term.drain_replies() == (
         b"\x1b[4;2$y"
         b"\x1b[99;0$y"
         b"\x1b[?2026;2$y"
         b"\x1b[?9999;0$y"
-        b"\x1b[?1;3S"
-        b"\x1b[?2;3S" + DEFAULT_PROFILE.identity.da1
+        b"\x1b[?1;0;256S"
+        b"\x1b[?2;0;800;600S"
+        b"\x1b[?2;0;800;600S"
+        b"\x1b[?3;3S" + DEFAULT_PROFILE.identity.da1
     )
+
+    # XTSMGRAPHICS set/max/reset clamping, Ps=1/2/3 codes, RIS/DECSTR, & Policy/Profile:
+    xtsm_t = libvt.Terminal(
+        rows=10,
+        cols=20,
+        limits=libvt.Limits(max_image_dimension=500),
+    )
+    xtsm_t.feed(
+        b"\x1b[?1;3;2048S\x1b[?1;1S\x1b[?1;4;0S\x1b[?1;2;0S"
+        b"\x1b[?2;3;900;700S\x1b[?2;4;0S\x1b[?2;2;0S"
+        b"\x1b[?99;1;0S\x1b[?1;9;0S"
+    )
+    assert xtsm_t.drain_replies() == (
+        b"\x1b[?1;0;1024S\x1b[?1;0;1024S\x1b[?1;0;1024S\x1b[?1;0;256S"
+        b"\x1b[?2;0;500;500S\x1b[?2;0;500;500S\x1b[?2;0;160;160S"
+        b"\x1b[?99;1S\x1b[?1;2S"
+    )
+    # DECSTR preserves XTSMGRAPHICS registers; RIS resets them:
+    xtsm_t.feed(b"\x1b[?1;3;512S\x1b[?2;3;300;200S\x1b[!p\x1b[?1;1S\x1b[?2;1S")
+    assert xtsm_t.drain_replies() == (
+        b"\x1b[?1;0;512S\x1b[?2;0;300;200S\x1b[?1;0;512S\x1b[?2;0;300;200S"
+    )
+    xtsm_t.feed(b"\x1bc\x1b[?1;1S\x1b[?2;1S")
+    assert xtsm_t.drain_replies() == b"\x1b[?1;0;256S\x1b[?2;0;160;160S"
+
+    gh_xtsm = libvt.Terminal(rows=4, cols=10, profile=GHOSTTY_PROFILE)
+    gh_xtsm.feed(b"\x1b[?1;1;0S\x1b[?2;1;0S")
+    assert gh_xtsm.drain_replies() == b""
+    tm_nosx = libvt.Terminal(rows=4, cols=10, profile=tmux_profile("3.8", sixel=False))
+    tm_nosx.feed(b"\x1b[?1;1;0S")
+    assert tm_nosx.drain_replies() == b""
+    tm_sx = libvt.Terminal(rows=4, cols=10, profile=tmux_profile("3.8", sixel=True))
+    tm_sx.feed(b"\x1b[?1;1;0S\x1b[?1;4;0S\x1b[?1;3;512S\x1b[?2;1;0S")
+    assert (
+        tm_sx.drain_replies() == b"\x1b[?1;0;1024S\x1b[?1;0;1024S\x1b[?1;3S\x1b[?2;3S"
+    )
+    no_gfx = libvt.Terminal(rows=4, cols=10, policy=Policy(track_graphics=False))
+    no_gfx.feed(b"\x1b[?1;3;512S\x1b[?1;1;0S\x1b[?2;1;0S")
+    assert no_gfx.drain_replies() == b"\x1b[?1;3S\x1b[?1;3S\x1b[?2;3S"
 
     # Policy(allow_color_queries=False) suppresses OSC 4 and OSC 10-12 replies.
     no_color = libvt.Terminal(rows=2, cols=8, policy=Policy(allow_color_queries=False))
