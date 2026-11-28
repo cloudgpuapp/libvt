@@ -3726,9 +3726,10 @@ class Terminal:
         scr = self._screens.active
         top, bottom, left, right = self._effective_margins(scr)
 
-        # DA2: CSI > c
+        # DA2: CSI > Ps c
         if prefix == ord(">") and not intermediates and final == ord("c"):
-            self._emit_reply(self._profile.identity.da2)
+            if params.raw_or_default(0, 0) == 0 and self._profile.identity.da2:
+                self._emit_reply(self._profile.identity.da2)
             return
 
         # XTVERSION: CSI > q

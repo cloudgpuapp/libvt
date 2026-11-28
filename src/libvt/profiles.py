@@ -49,7 +49,7 @@ GHOSTTY_PROFILE: Profile = Profile(
         name="ghostty",
         da1=b"\x1b[?62;22c",
         da2=b"\x1b[>1;10;0c",
-        xtversion="ghostty",
+        xtversion="ghostty 1.4.0",
     ),
 )
 
@@ -64,6 +64,9 @@ KITTY_PROFILE: Profile = Profile(
     ),
     screen=ScreenBehavior(
         ed3_clears_scrollback_on_alt=True,
+    ),
+    input=InputBehavior(
+        modify_other_keys_enabled=False,
     ),
 )
 
@@ -83,6 +86,9 @@ XTERM_PROFILE: Profile = Profile(
         reflow_on_resize=False,
         ed3_clears_scrollback_on_alt=True,
     ),
+    input=InputBehavior(
+        kitty_keyboard_enabled=False,
+    ),
 )
 
 #: Linux virtual-console compatibility profile (``G1`` DEC Special Graphics).
@@ -90,7 +96,8 @@ LINUX_CONSOLE_PROFILE: Profile = Profile(
     identity=Identity(
         name="linux",
         da1=b"\x1b[?6c",
-        xtversion="linux",
+        da2=b"",
+        xtversion="",
         osc_7501_capabilities="",
     ),
     queries=QueryBehavior(
@@ -101,6 +108,7 @@ LINUX_CONSOLE_PROFILE: Profile = Profile(
     screen=ScreenBehavior(
         reflow_on_resize=False,
         default_g1_charset="0",
+        decstr_enabled=False,
         declrmm_enabled=False,
     ),
     input=InputBehavior(

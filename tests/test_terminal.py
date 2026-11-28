@@ -677,7 +677,9 @@ def test_profile_decstr_decsc_declrmm_and_top_margin_history() -> None:
         assert dt.modes.is_set(libvt.Mode.MOUSE_VT200) is True
         assert dt.modes.is_set(libvt.Mode.MOUSE_SGR) is True
         assert dt.modes.is_set(libvt.Mode.BRACKETED_PASTE) is True
-        assert int(dt.kitty_keyboard_flags) == 1
+        assert int(dt.kitty_keyboard_flags) == (
+            1 if prof.input.kitty_keyboard_enabled else 0
+        )
         assert dt.modes.is_set(libvt.Mode.IRM) is False
         assert dt.modes.is_set(libvt.Mode.DECOM) is False
         assert dt.modes.is_set(libvt.Mode.DECAWM) is True
@@ -975,3 +977,23 @@ def test_profile_capability_groups_hashable_queries_and_ris_alt_screen() -> None
     )
     rep_cjk.feed_str("\u0600±\x1b[5b")
     assert rep_cjk.lines == ("\u0600±\u0600±", "")
+
+    # Host preset fidelity and DA2 Ps == 0 guard.
+    gh = libvt.Terminal(rows=2, cols=10, profile=GHOSTTY_PROFILE)
+    gh.feed(b"\x1b[>q\x1b[>1c")
+    assert gh.drain_replies() == b"\x1bP>|ghostty 1.4.0\x1b\\"
+
+    kt = libvt.Terminal(rows=2, cols=10, profile=KITTY_PROFILE)
+    kt.feed(b"\x1b[>4;2m\x1b[?4m")
+    assert kt.modify_other_keys == 0
+    assert kt.drain_replies() == b""
+
+    xt = libvt.Terminal(rows=2, cols=10, profile=XTERM_PROFILE)
+    xt.feed(b"\x1b[>1u\x1b[?u")
+    assert int(xt.kitty_keyboard_flags) == 0
+    assert xt.drain_replies() == b""
+
+    lx = libvt.Terminal(rows=2, cols=10, profile=LINUX_CONSOLE_PROFILE)
+    lx.feed(b"\x1b[?7l\x1b[!p\x1b[>c\x1b[>q")
+    assert lx.modes.is_set(Mode.DECAWM) is False
+    assert lx.drain_replies() == b""
