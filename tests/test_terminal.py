@@ -15,14 +15,24 @@ import libvt
 from libvt.config import (
     DEFAULT_PROFILE,
     TMUX_PROFILE,
-    XTERM_PROFILE,
+    Identity,
+    InputBehavior,
     Policy,
     Profile,
+    QueryBehavior,
+    RisAltScreenBehavior,
+    ScreenBehavior,
     SixelErasePolicy,
 )
 from libvt.events import RenderHoldChanged, ScreenErased
 from libvt.exc import ProtocolError
 from libvt.modes import Mode
+from libvt.profiles import (
+    GHOSTTY_PROFILE,
+    KITTY_PROFILE,
+    LINUX_CONSOLE_PROFILE,
+    XTERM_PROFILE,
+)
 from libvt.screen import RowView
 from libvt.style import AnsiColor
 from libvt.terminal import OutputFormat, ResyncReason, StopOn
@@ -53,15 +63,15 @@ TMUX_VERSION_CASES: list[TmuxVersionCase] = [
 def test_tmux_profile_version_matrix(case: TmuxVersionCase) -> None:
     """``Profile.tmux`` gates ``REP`` wrap and ``SIXEL`` erase policy by version."""
     prof = Profile.tmux(case.version)
-    assert prof.rep_wraps is case.rep_wraps
-    assert prof.sixel_erase_policy == case.sixel_erase_policy
+    assert prof.screen.rep_wraps is case.rep_wraps
+    assert prof.screen.sixel_erase_policy == case.sixel_erase_policy
     term = libvt.Terminal(rows=2, cols=5, profile=prof)
     term.feed(b"1234X\x1b[2b")
     assert term.lines == (("1234X", "XX") if case.rep_wraps else ("1234X", ""))
 
 
 def test_charsets_g0_g3_decsc_and_linux_console_profile() -> None:
-    """``G0..G3`` DEC Special Graphics, ``DECSC``/``DECRC``, and ``linux_console``."""
+    """``G0..G3`` DEC graphics, ``DECSC``/``DECRC``, and ``LINUX_CONSOLE_PROFILE``."""
     term = libvt.Terminal(rows=3, cols=16)
     term.feed(b"\x1b(0lqqqk\x1b7\x1b(B plain\x1b8x")
     assert term[0].text == "┌───┐│plain"
@@ -70,7 +80,7 @@ def test_charsets_g0_g3_decsc_and_linux_console_profile() -> None:
     term.feed(b"\x1b)0\x0emqj\x0fa\x1b*0\x1bNl\x1b+0\x1bOkz")
     assert term[0].text == "└─┘a┌┐z"
 
-    lt = libvt.Terminal(rows=2, cols=8, profile=Profile.linux_console())
+    lt = libvt.Terminal(rows=2, cols=8, profile=LINUX_CONSOLE_PROFILE)
     lt.feed(b"\x0elqqk\x0f")
     assert lt[0].text == "┌──┐"
 
@@ -810,7 +820,7 @@ def test_osc_palette_dynamic_colors_decrqm_xtsmgraphics_and_notifications() -> N
         b"\x1b[?2026;2$y"
         b"\x1b[?9999;0$y"
         b"\x1b[?1;3S"
-        b"\x1b[?2;3S" + DEFAULT_PROFILE.da1
+        b"\x1b[?2;3S" + DEFAULT_PROFILE.identity.da1
     )
 
     # Policy(allow_color_queries=False) suppresses OSC 4 and OSC 10-12 replies.
@@ -822,7 +832,7 @@ def test_osc_palette_dynamic_colors_decrqm_xtsmgraphics_and_notifications() -> N
     edge_t = libvt.Terminal(
         rows=2,
         cols=8,
-        profile=libvt.Profile(cursor_rgb=(1, 2, 3)),
+        profile=libvt.Profile(queries=QueryBehavior(cursor_rgb=(1, 2, 3))),
         limits=libvt.Limits(max_reply_bytes=64),
     )
     edge_t.feed(
@@ -854,7 +864,9 @@ def test_osc_palette_dynamic_colors_decrqm_xtsmgraphics_and_notifications() -> N
 
     # Chained OSC 10 set/query stops past 12 or on bad spec; OSC 110/111 & RIS reset.
     edge_t2 = libvt.Terminal(
-        rows=2, cols=8, profile=libvt.Profile(cursor_rgb=(1, 2, 3))
+        rows=2,
+        cols=8,
+        profile=libvt.Profile(queries=QueryBehavior(cursor_rgb=(1, 2, 3))),
     )
     edge_t2.feed(b"\x1b]10;#112233;bad;#778899\x07\x1b]10;?;?;?;?\x07")
     assert edge_t2.drain_replies() == (
@@ -894,3 +906,56 @@ def test_osc_palette_dynamic_colors_decrqm_xtsmgraphics_and_notifications() -> N
         b"\x1b]777;notify;Build;Done\x07"
     )
     assert term.drain_events() == ()
+
+
+def test_profile_capability_groups_hashable_queries_and_ris_alt_screen() -> None:
+    """Capability-grouped ``Profile`` presets hash cleanly and gate queries/``RIS``."""
+    presets = {
+        DEFAULT_PROFILE,
+        GHOSTTY_PROFILE,
+        KITTY_PROFILE,
+        XTERM_PROFILE,
+        LINUX_CONSOLE_PROFILE,
+        TMUX_PROFILE,
+    }
+    assert len(presets) == 6
+    assert GHOSTTY_PROFILE.identity.name == "ghostty"
+    assert KITTY_PROFILE.identity.name == "kitty"
+
+    # tmux pane query gates: XTGETTCAP and CSI ? u silent; DECRQSS answers.
+    tm = libvt.Terminal(rows=3, cols=12, profile=TMUX_PROFILE)
+    tm.feed(b"\x1bP+q544e\x1b\\\x1b[?u\x1b[>1u")
+    assert tm.drain_replies() == b""
+    assert int(tm.kitty_keyboard_flags) == 0
+    tm.feed(b"\x1bP$q q\x1b\\")
+    assert tm.drain_replies() == b"\x1bP1$r1 q\x1b\\"
+
+    # RIS inside ?1049h: KEEP_ACTIVE_SCREEN keeps alternate screen & primary history.
+    tm.feed(b"prim1\r\nprim2\r\nprim3\r\nprim4\x1b[?1049halt_dirty\x1bc")
+    assert tm.screens.active_is_alt is True
+    assert tm.text == ""
+    assert [r.text for r in tm.history] == ["prim1"]
+    tm.feed(b"\x1b[?1049l")
+    assert tm.screens.active_is_alt is False
+    assert tm.lines == ("prim2", "prim3", "prim4")
+
+    # EXIT_TO_PRIMARY (default): RIS exits ?1049h and resets primary viewport.
+    std = libvt.Terminal(rows=3, cols=12, profile=DEFAULT_PROFILE)
+    std.feed(b"prim1\r\nprim2\r\nprim3\r\nprim4\x1b[?1049halt_dirty\x1bc")
+    assert std.screens.active_is_alt is False
+    assert std.lines == ("", "", "")
+
+    # Gate modifyOtherKeys (?4m) and DECRQSS ($q) when disabled on Profile.
+    locked = libvt.Terminal(
+        rows=2,
+        cols=8,
+        profile=Profile(
+            identity=Identity(da1=b"", xtversion=""),
+            queries=QueryBehavior(decrqss_enabled=False),
+            screen=ScreenBehavior(ris_alt_screen=RisAltScreenBehavior.EXIT_TO_PRIMARY),
+            input=InputBehavior(modify_other_keys_enabled=False),
+        ),
+    )
+    locked.feed(b"\x1b[c\x1b[>q\x1bP$qm\x1b\\\x1b[>4;2m\x1b[?4m")
+    assert locked.drain_replies() == b""
+    assert locked.modify_other_keys == 0

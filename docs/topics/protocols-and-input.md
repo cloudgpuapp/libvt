@@ -38,7 +38,7 @@ populate the root task until a native `OSC 7501` payload arrives:
 
 `OSC 7501 ; ?` capability queries answer whenever
 {attr}`~libvt.config.Policy.allow_program_status_query` is `True` (the default)
-and {attr}`~libvt.config.Profile.osc_7501_capabilities` is non-empty,
+and {attr}`~libvt.config.Identity.osc_7501_capabilities` is non-empty,
 independent of whether `on_event` or `record_events=True` is attached.
 
 ## Semantic prompts (`OSC 133`)

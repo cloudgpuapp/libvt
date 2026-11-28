@@ -39,10 +39,10 @@ Streaming VT500 `Parser`, `CsiParams`, `Action` records, and `parse_sgr`.
 `Style`, `AnsiColor`, `IndexedColor`, `RgbColor`, `Hyperlink`, and DEC/ANSI `Mode`s.
 :::
 
-:::{grid-item-card} `libvt.config`, `events`, & `status`
+:::{grid-item-card} `libvt.config`, `profiles`, `events`, & `status`
 :link: config
 :link-type: doc
-`Profile`, `Policy`, `Limits`, closed `Event` union, and `OSC 7501` `ProgramStatus`.
+`Profile` capability groups, host presets, `Policy`, `Limits`, `Event`, and `ProgramStatus`.
 :::
 
 :::{grid-item-card} `libvt.input` & `libvt.codec`
@@ -107,6 +107,7 @@ parser
 style
 modes
 config
+profiles
 events
 status
 input

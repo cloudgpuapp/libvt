@@ -298,7 +298,9 @@ async def test_pty_session_write_queue_paste_ordering_resize_and_cancel() -> Non
     packed_ws = _pack_winsize(
         1_000,
         1_000,
-        libvt.Profile(cell_width_px=100, cell_height_px=100),
+        libvt.Profile(
+            screen=libvt.ScreenBehavior(cell_width_px=100, cell_height_px=100)
+        ),
     )
     assert struct.unpack("HHHH", packed_ws) == (1_000, 1_000, 65_535, 65_535)
     gen_after_close = sess.terminal.committed_generation

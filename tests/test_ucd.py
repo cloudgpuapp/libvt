@@ -16,6 +16,7 @@ import pytest
 import libvt
 from libvt import _ucd
 from libvt._ucd import (
+    EA_AMBIGUOUS_BIT,
     EXT_PICT_BIT,
     SAFE_NARROW_BMP_RE,
     WidthRole,
@@ -24,11 +25,11 @@ from libvt._ucd import (
     segment_graphemes,
     ucd_lookup,
 )
-from libvt.config import DEFAULT_PROFILE, TMUX_PROFILE, Profile
+from libvt.config import DEFAULT_PROFILE, TMUX_PROFILE, Profile, UnicodeBehavior
 from libvt.style import AnsiColor, Hyperlink, RgbColor, UnderlineStyle
 
 EXPECTED_EXPANDED_UCD_SHA256 = (
-    "a6a2bbf94b9ebb25bb22b06a46a605b468b0a398bd9ee64e60dbc717c2484cb3"
+    "cafb230a80169df929c453c3d6133908c6c91935cc3b9805003124f3618c0091"
 )
 
 
@@ -364,3 +365,46 @@ def test_append_grapheme_spacer_tail_inherits_base_pen_and_decsca() -> None:
     assert reflow_snap[0, 4].hyperlink == wrap_link
     wrap_term.feed(b"\x1b[1;1H\x1b[?2K")
     assert wrap_term.lines[0] == "   1\ufe0f\u20e3"
+
+
+def test_east_asian_ambiguous_width_profile_axis() -> None:
+    """``UnicodeBehavior(ambiguous_width=2)`` widens ``EA=A`` except ``U+FFFD``."""
+    cjk_prof = Profile(unicode=UnicodeBehavior(ambiguous_width=2))
+    assert (char_width("±"), char_width("±", ambiguous_width=2)) == (1, 2)
+    assert (char_width("─"), char_width("─", ambiguous_width=2)) == (1, 2)
+    assert (char_width("Ω"), char_width("Ω", ambiguous_width=2)) == (1, 2)
+    assert (char_width("д"), char_width("д", ambiguous_width=2)) == (1, 2)
+    assert char_width("\ufffd", ambiguous_width=2) == 1
+    assert (ucd_lookup(0xFFFD) & EA_AMBIGUOUS_BIT) == 0
+
+    sample = "A±─Ω\ufffdZ"
+    assert display_width(sample, profile=DEFAULT_PROFILE) == 6
+    assert display_width(sample, profile=cjk_prof) == 9
+
+    term = libvt.Terminal(rows=2, cols=5, profile=cjk_prof)
+    term.feed_str("AB±\ufffd")
+    snap = term.snapshot()
+    assert (snap[0, 2].text, snap[0, 2].width, snap[0, 2].width_role) == (
+        "±",
+        2,
+        WidthRole.WIDE,
+    )
+    assert snap[0, 3].width_role == WidthRole.SPACER_TAIL
+    assert (snap[0, 4].text, snap[0, 4].width, snap[0, 4].width_role) == (
+        "\ufffd",
+        1,
+        WidthRole.NARROW,
+    )
+    assert snap.cursor.pending_wrap is True
+
+    # Right-margin EA=A glyph wraps cleanly onto row 1 with SPACER_HEAD.
+    wrap_cjk = libvt.Terminal(rows=2, cols=4, profile=cjk_prof)
+    wrap_cjk.feed_str("ABCΩ")
+    ws = wrap_cjk.snapshot()
+    assert ws[0, 3].width_role == WidthRole.SPACER_HEAD
+    assert ws[0].wrapped is True
+    assert (ws[1, 0].text, ws[1, 0].width_role, ws[1, 1].width_role) == (
+        "Ω",
+        WidthRole.WIDE,
+        WidthRole.SPACER_TAIL,
+    )

@@ -10,6 +10,7 @@ Packed 16-bit entry layout in ``_STAGE2``:
 - bit ``9``: ``Emoji_Modifier``
 - bit ``10``: ``emoji-variation-sequences.txt`` ``FE0E``/``FE0F`` base
 - bit ``11``: BiDi control / spoofing codepoint
+- bit ``12``: ``East_Asian_Width=A`` Ambiguous (excluding ``U+FFFD``)
 """
 
 from __future__ import annotations
@@ -59,12 +60,13 @@ EXT_PICT_BIT = 1 << 8
 EMOJI_MOD_BIT = 1 << 9
 EMOJI_VS_BASE_BIT = 1 << 10
 BIDI_SPOOF_BIT = 1 << 11
+EA_AMBIGUOUS_BIT = 1 << 12
 
 CLUSTER_NONE = 0
 _ACTIVE_BIT = 1
 
 UNICODE_VERSION = "17.0.0"
-EXPANDED_UCD_SHA256 = "a6a2bbf94b9ebb25bb22b06a46a605b468b0a398bd9ee64e60dbc717c2484cb3"
+EXPANDED_UCD_SHA256 = "cafb230a80169df929c453c3d6133908c6c91935cc3b9805003124f3618c0091"
 
 SAFE_NARROW_BMP_RE: t.Final[re.Pattern[str]] = re.compile(
     r"[ -~\xa0-\xa8\xaa-\xac\xaf-\u02ff\u0370-\u0482\u048a-\u0590\u05be\u05c0"
@@ -121,45 +123,51 @@ SAFE_NARROW_BMP_RE: t.Final[re.Pattern[str]] = re.compile(
 )
 
 _PACKED_B85 = (
-    "c-rk<XPe_R5FVQqEU*hl=O7EZ1C9fZcJ$tR3%&Q=d;gSwD0uimIEfugvLws4?6|yspE!xFIx`xLI"
-    "vu6tiW0<h3hfZ1Q|UC?rPJvQI+ONjpU$GQ=}_|ioRzDH&ZYC{e7b-xq>Jd{)sw??NpioGW^_Q8(d"
-    "Ef+o_vnbQM!Vzq^sx{T}{X7n$hFhB-hs^pA&RF-9R_eO>{Gzq+94#x{YoR_U{h5Q$ti4%hcYr`gJ"
-    "$mlics6`{;hf#RIGRgY*zROpnl`^cX!(PtcR}6g^GP(6jU$Jx?#toL;1tykmX2MoRtgO5w??^jdO"
-    "%J^8#*o1bseTLIGcb`sJ%^seE}dtUzEPd*>ehxC#1^keDwCrMsEO};;)&*_Wg`%C&tar-rWL*LSO"
-    "^gaDRKhjV1GyOupCeMFc;r9uYOu&vmK!b_%KLP*%00000000000001BwD^<$qQ4ygg#Z8m#)&-xc"
-    "31Zu<2xN`I6F$HJIe1OdY$`fFoepou(MwP&{v3&0~`jbmIBZN=t4tA=|{eIox7O?|J*0m&2B$vUL"
-    "Mj|C2^)bi4<81qsL~ADLAECyFYpHNrk8#YGl!6`nxvs)}?-|M%V6ZoLS?Vh<l`J5e&=tmXzZw6w|"
-    "WCe0A5Up@)@gJwFuvi!`24`Hu|$)exdh%`fLaN-2_k&z)sf4%wCe#U^%JXukXpE#or(Wy#mec=P("
-    "l9ZqQZkBtALg3K1>KTnH||7CgfD*?LR=3C0YNHu|<{HyxbSN<c1{BPSvT<1QgK2LvVa?wRfg(J2w"
-    "{9jmfcBJWh-GZ1KrF>z~XwB+jU-@rC{|Q9~gwuW(P7UUcjXQM*@3{V7D4HkFtt$U>I`EYLA@bi(A"
-    "ITJw>kRH)YGtjuz1$q}w3^4*duz(SyDaxP|MgQPq)(S}>2CMv)>nCJzP*u&ZSZ^13YM3N#v*w>m$"
-    "cfVQu=aVc`YK+*k}`Pe#x$cvo@kMWcgZ$Y)Vu1ehk{_*uZhTXE-r1481oT<5S($pxfe<2-XMGRsC"
-    "mf@o-B|XKu}#`a{L4#_ZNwSjW3Jsqz&{n}`YO1}^nwa>cIC<(ez~ozSX7<+j@Iu;>ijph2TVH&SZ"
-    "13x{^KwZBAXb!S_1+nSD`n@0fkKGrbxpN&K7I?mKf+~)YVEYVHnQb;8utFeV67tM2MA5RdHHPKy9"
-    "Qqh(v@)~--zU}PShoz3C7OfKS0Q0YX^x_^JqW^5`8=Tlru(zAR;gZ#OV@zoVDPH&bjETud2dQK&y"
-    "6y{@gmRao)>$!&9i=y>7<zp>C2PZ-6^B-cv%4zCpzOf84D`IN@Z~exRti%s?yA*Te&6VPW_ZgY^&"
-    "OL9Ar*zVm`a08d+8{lbe;-Up~P9jRnnWe%c;Z^4y$3XLj7pfwrZ{n^rcveFZP!cJw<74kaIguQ>m"
-    "v~buUqq75QY~Hff<&vx&6aFT;tMDizkyJF&T}a>(4i>c5?YP6YbZ!fD<D2wdtWSXKZ4b7VT9&(!+"
-    "|r!E0;4b=0sU4+a(&@Uc_mhYyJ^-IjG?pQoH3CuL^7-g!h@P|#EVe5zC(WmG26N_CM4FG^q)r|eO"
-    "@Bp8cD{ZuWhtPhmvPYVz-7k{Q{U2J-3h!ubJTF0AS!&kDBU<f?3Y8nzJ_q$zj;iZd%yY9t?s!$4C"
-    "(bMF^5dFGzK$cZ?6qR|({_)foKyEKeA8U^YWa8XMx**!uNi5J0(#E${TWr=ECTVrxF$i>ZOvs32#"
-    "<RD#9aS!X)ht)y<tw$?X>`Z@CSeJ2Y>JffA9x?@CSeJ2Y<uz2YQ6@XKP<q+dVGx)!n{txTbwgd-g"
-    "0)Hg;4tN?pf)d-IGUjHFk>-Uwy@Z;yKaB<R=t_2T>e0>-f~3V^jQ0JvDs)&VW@@n`qx2gP|5^=H8"
-    "pS0rLaLbo&hx|nH+QVyUjib2$aqPOYlGKEvt7rf)sKf7LyE}Z32w0`<2H_rTBzL}NS@Uss25%QD^"
-    ")2_txQr@mlcUrWTOIQAR2c?V~ccEX;(mYU3I+V{t6a&^Pd5*bu%Bx;BVK3B|YqMlkEC0On^C9!|K"
-    "jrgZ)$@P-&%DWenP^Z(6Wf}BD7}X~!6N6FexjhdQh-Y<s+Omqiovf!v+F=vONd}vy>BH{*ZEvJp8"
-    "<RFk6l0OC!F&DoF7A}AFt#K>uGLd%cJe2SCsu}!`0$}bo6QbN4HQHM!PtwIr<}?!=_v6OWT&OK9C"
-    "6Ck|ej;<W>@|&3{urTpOpK$|ud)YKeJC`f^HyPT_$B_gPyQv+SQ0lDDfsk-m*C=zSf2`+D?$T*@|"
-    "r!HpKrbnPBfpIl_zmFb`-6p}5LjHi4+@(KXHz5MHP$31q?X?l8dv3DTv;~rnXFR;d53B*=s2LNr@"
-    "MRJQ3R04oLl+ixu2=D`F1IIVt>N<L0=-R7%=iIO`Yp?!NC_i(>u79_ALIlv~mCo3&9+Cr$8MYlXq"
-    "M+yZl%=6*`pZKZ$oWA4fEr;mJu7+t_SpJxL!f&2kSZWlPp2$b#Zjj+Nez(_@T3a8KnJvc+dknG{O"
-    "+>;x7Y7o#^pC_MAWWphHcTf=4bj^b;a3yV;X+|fZ<6GY*5te;6G#lRG3apBb@w)EDXPWhI|4o^#i"
-    "fMA!gTDC}g|JeU-UzaV0DTtEYeXU=geJZcY8wy@-Y~)6#XAsv}<JkJ-aC_M<ZI9@n+YoN_GvCVTi"
-    "={88-8v)v~ypDVV5tx)8h_Af0%OoyS=usGT}Sgq7BNnfyy-YDjhS*cf+CMNkd(6C6~)CDWc={lt;"
-    "pVDXl#u@DN@p{8N{aUb2SDtT$YD}SKEglDO)ig$Ce9ub!G0)h{^2V&v$8wiTd8iO}3uVz>E9WjYd"
-    "GUm$hSxNc!y=Gf=TA~Qz-cRJ?n|r;rnzuiDa`SdDWNfAEZWoHWvMl^-tMvImKjSht3f$ds8@~Qs2"
-    "q}O06C><y{$<0hS!qS#B3a&i2XlCc-U|G`;x0~?RTH_wb_0R**^BAZ#Djez5MiIaINnD6c}>-y4C"
-    "XOY~Q-{XKCBGEp8~9yUeYR_P4*og$viDFRYK7{2H+3dC>a}AO?>8i9-OR#y$Wz@IN@`B5("
+    "c-rk<1)t<J6n`xnSYQ{*!2k!l&^zEb91b|_aQDI8-Q9J*Vc^FHqEnf8nzpIG{(mEFlk{0$q!Bm_$"
+    "q_&ZC&3mFI2lfXZ8#N9gVSLLcHs;-6CyYZ4#3&TXN_}U0q4Sba6TM_3(_kW!XE6yMQ}01a0m`3S1"
+    "w6Dm%?Rm1TKf8a0OfmSHabj$2AGp*CwCq;Ci?Lj=_y^6Wk2P;TE_RZu53_JKQ1RL}je0y))I_U2u"
+    "2ueGl9V_vQM{aDV#!06Yi}!Nc$fJPMD&<M0GL2~WY(u!LveS$GbfhZo>QA)XB{Iftx@mz688z^lp"
+    "kYsu&J+WLG0-t<7*TS-c9!#kQg?>fbQFZsL=AHavg)sMLUA1AzilKg%OpTXzJ?-%f;5cVth8oq&V"
+    ";XC*qet;k0C-@nDNv{8z;<p*(OoSP~qYP%Q{{sjF0)apv5C{YUfj}S-2n1rX_yhigzbrrrO&cc=G"
+    "sfR2gPH4pM}zJ3drNyyMv!4E01jKie-$tk>@-G_N)+(lQ9!c)$-PB>C4>GyPfw(wQ4SGFXZ#hGE("
+    ";k6vH0hUl$#N0!bFCUk><WiqmF~fcm)(WnJJB|^o<Qs$!8vj8r~lhmtqbEZO&73a0AeZ!;5Ch0Lr"
+    "<~`2FUusAqJNzrEWGVlrscH_<%(fIIINdmP-kPinW@!;pD-N>jDOJ?Tmy*peSVw%1sKy_MR7@f5?"
+    "L#7EBH{g%#`$@kjitxNw{O|IRSID3stqS%3|l{c)Px0YO-LZv0cGX0jNA*aQ>o*UHoG=GjS{sYaq"
+    "m_o2A`FZ|>Tq4Eq(wb-alx_U4HcvOD=Bj_+HqPsxw|qH|H!pwe>G-z)Kzkl2Hmlk{qs65EG9KM>f"
+    "b6&9p7^J^CvdZW(cik-e_*lyzUzn?_e}b6{=cw`E-0mzr}@$U%HXpD$=}O0h^5xbR~nDjtQ>Z=|2"
+    "F&|6>NZ7>+jU+!R$|qt-d4fxcpxUo`-QO+W!*v9qoUN`gik3yoC5NBX-WUyjSgyn?sJZW;(&1I35"
+    "4?ygX$7>r+L!PnULSZ}-TxukzM>dv7NC(D$kptPh=xX>xtZd9_s~`dBPhiqQONuz4;!_)yeZ8bO{"
+    "ie`G1^Xe#bc!8;upIgSntW19hv?{^Sm?rldobXSAwOH<TaA7EGYAAO5AHuQ9})|{?CoTfFVZflF#"
+    "b9ZKyzkGQUIz!(ObA8#d(5_>49Si;4=vBw6ZL!~J)fr-q2MrS62zk4WTD+^N{Y^V7JKGxD*mMMi{"
+    "td9)$L^>6GifL*<8*Hc+8qDDTXa*qq+HG@N^EN3qB)1=_eqqiO?20jsMcjvU8CQxUw3xv!xZ18tF"
+    ";o;!F)!SHW_KR0}=d}&2Ng7SqJP21R#%K--TV+*)9<9^N++iLBu$+n^ch>n~B9eSDl|`p0NZijk="
+    "G9Vjs@b+U8D0Rv9jom^SW7EoqwPjhW^Rh#}qQSLmO#;9!qWtQ^*{H1}B$b<>U{>LROM$UcFem1df"
+    "`q0@_vgUFGqNJ~vrN!D)R%jOnF{dtL&AyFBU&}`u(gb>ShU#Q_L*V;)nlp-v?dGACfB%x>mShO%_"
+    "ZtU=_-@5h#B{f8yyyYBL#9e60zlFl9zJztj1McNZ>Jw70KsJb!T3$vQ5qv)3YVgI~f?pzeEs~W6J"
+    "QV-4$Ul<zl40Z{qj8buBC^R#P%?Kkr&ph@KyML_Y$#_Or@9u>AWHdY^tNfJNIDaIK}d4Gl23lOe2"
+    "%OfcCkKRrxcQ+7MtA<nZ|Rf1<PQ(0>`zkY$768&UNBQrx8A#kcd`cOdTA{wCZgErChCAMu!dVPOK"
+    "(Fus%0<4H5Ue&<$0*59n!q1Ox)dNKI5ebANv@cMAw>pkAzg;gf&Fuyp9#zMF#gFCj68BjM;Qu<*E"
+    "3w5hhzAGdVI?H|S`AGv>KU@|75&7&a@h)I=<!>{2XTxKq{(e@of`?<;*iL`dV2%Gycww{%^qqQ;O"
+    "64bS&W_>)g)xIcS+}PGRsXudEoWG<Wo9}bQJ9VBwTxpdr+f0J&8G&J~C3Bp%dn9>I?Xxg+a~Z1fZ"
+    "(of{jFZh7YD)q#XY%^2qHm_2^smlI5q(>8TSNFqJ%6Gve`9VfG1s-Bj=}L-z<3xB<6%6Ehw(5T#>"
+    "03R5947xj5n@$C=WmJOzrDxt49{Gx?A@Vk9i-Hm_Lc|KQD3?qo)yN?+(jGDb$JI-Z--WM^aS6&IC"
+    "q)_b0u75)5npf_i^ffwV3X0_Q#<P>Zvw>!2*y_yhayH|jW=`lF!K8L2oTrQ4C7U5vEFT#mrJNJmi"
+    ")(!tWzC53bL7jehCKX<(v0k!5w+WPL-v3BJ5`p#ZS9e%GvefZqvMz<>YvQ)R(?tZJ*xU}&fcaY0s"
+    "?JgAADBXQwr(1qMTsmUE!Z?nlUB2bKiS>p0cCELpYWY9ze1BlJ|1-b;x48ei`<_=tES(I>WMY~#6"
+    "6D`Lcd%g^lXsLAXNtt!jJowM*mU%>5Y0Z2_Y%~bS07pqm3@B9?azXHa!lPn^ByP`c1mlqoA&r~{d"
+    "6s#8h3M?8jq%(zA^958@3h?TE~#y|Hw7em9}0S)O`EH@53n9)Yo;}IQ^hSxaK6j&BnKq;@bMx^~1"
+    "HX`!T=Mq^Xoxme9u};hVyJ4)(qF@SWxGY9Xv$g%TOs+XcC=!);xc;lGzMy}^jJHJ<s_dvtwrfp%4"
+    "{{eeh`udx(5jYnj!2!v}df0plJhZU5X?%uBU4zND%>Gk^}GVGLq_BuKM(MG+9Z?U435Qrh<(INN<"
+    ")CZys9Nqki>nI?`?!C%aPWB7E_ZqH**q%FP|J&ydA&4Q*bjJM(&~gw{hG_+j!0Y}^Wi&LUzdRKaC"
+    "0J@85LhC#)3d?)x2M*J>jTx(N2@~k>gnX|N`328W~n|XL7h~Q7s>(Kzisbui~8=e{5O~HT|Ucg)C"
+    "jFz){MJGV;i68TB}n>^G)gf0|GHV>%lrGmg}g0v;maDd`cQ>)j!(8_}gd5C!(c(AmTa2;+TqrOh<"
+    "XFvJf_{_?4jUDBBgL>E1GZ?`gA0U<zlummmzXZxxPIbbK6y>If4XOY*+)(DtJe=N{KAB$FJ;f5Du"
+    "-^!y;S@@$TYhszO~K~ku?lg@&y<RCIMxrT&6?;y3PVLTR`=I5r=73r1HM7Y=*8LINlLy$5~GfHzk"
+    "<=6fV3z+5ObcZ;`H6Wvl@hwP=2-2*jV-KO4K9OkelahGE@o9Q{BSz~ZEaciADx}>)UNqEFIJ;lhO"
+    "RGUmOZ85nxlSd9W>+ASm9?fOg;!|MJqftynQ0=1RM``WHeGfmUG<)qT0`sY9y7N@n}bOW$q}Vo)u"
+    "tnAh%W(nO2u+pu<VVlxmpu3X?$YsvpK<`{>JW?97AiryU^#}{%+^_Rnl^iZ#Dh+J>2}Fcdzb#6*1"
+    "=Wwb%S<ZQt7bXKCBGEo}&%yDY4W_c!0e0}niAec=4K+0Ox6?+3lx0CeQoojE9C(%3~HEa>I^JYpC"
+    "~%K!fX3#-el"
 )
 
 
@@ -221,12 +229,16 @@ def init_cluster_state(cp: int, *, mode_2027: bool = True) -> int:
     return _pack_state(gcb, ri_odd, ep, incb_st, vs_b, has_sp, 0)
 
 
-def char_width(ch: str) -> int:
-    """Return default terminal column width (``0``, ``1``, or ``2``) for *ch*."""
+def char_width(ch: str, *, ambiguous_width: int = 1) -> int:
+    """Return terminal column width (``0``, ``1``, or ``2``) for *ch*."""
     cp = ord(ch)
     if 0x20 <= cp <= 0x7E:
         return 1
-    return ucd_lookup(cp) & 0b11
+    entry = ucd_lookup(cp)
+    w = entry & 0b11
+    if w == 1 and ambiguous_width == 2 and (entry & EA_AMBIGUOUS_BIT):
+        return 2
+    return w
 
 
 def step_cluster(
@@ -236,6 +248,7 @@ def step_cluster(
     mode_2027: bool,
     vs15_narrows: bool = True,
     vs16_always_wide: bool = False,
+    ambiguous_width: int = 1,
 ) -> tuple[bool, int, int]:
     """Evaluate UAX #29 continuation between *prev_state* and codepoint *cp*.
 
@@ -253,6 +266,8 @@ def step_cluster(
     incb = (entry >> 6) & 0x03
     ep = bool(entry & EXT_PICT_BIT)
     w = entry & 0b11
+    if w == 1 and ambiguous_width == 2 and (entry & EA_AMBIGUOUS_BIT):
+        w = 2
 
     if prev_state & _ACTIVE_BIT:
         prev_g = (prev_state >> 1) & 0x0F
@@ -402,8 +417,11 @@ def display_width(
     """Return rendered terminal column width of *text*."""
     if text.isascii():
         return sum(1 for ch in text if " " <= ch <= "~")
-    vs15_narrows = profile.vs15_narrows_wide_emoji if profile is not None else True
-    vs16_wide = profile.vs16_always_wide if profile is not None else False
+    ambig_w = profile.unicode.ambiguous_width if profile is not None else 1
+    vs15_narrows = (
+        profile.unicode.vs15_narrows_wide_emoji if profile is not None else True
+    )
+    vs16_wide = profile.unicode.vs16_always_wide if profile is not None else False
     total = 0
     cur_w = 0
     state = CLUSTER_NONE
@@ -419,13 +437,16 @@ def display_width(
             mode_2027=mode_2027,
             vs15_narrows=vs15_narrows,
             vs16_always_wide=vs16_wide,
+            ambiguous_width=ambig_w,
         )
         if extends:
             if w_override != -1:
                 cur_w = w_override
         else:
             total += cur_w
-            cur_w = ucd_lookup(cp) & 0b11
+            entry = ucd_lookup(cp)
+            w = entry & 0b11
+            cur_w = 2 if (w == 1 and ambig_w == 2 and (entry & EA_AMBIGUOUS_BIT)) else w
     return total + cur_w
 
 
@@ -446,6 +467,7 @@ def sanitize_terminal_text(text: str) -> str:
 __all__ = [
     "BIDI_SPOOF_BIT",
     "CLUSTER_NONE",
+    "EA_AMBIGUOUS_BIT",
     "EXPANDED_UCD_SHA256",
     "SAFE_NARROW_BMP_RE",
     "UNICODE_VERSION",

@@ -6,6 +6,46 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Breaking changes
+
+#### Capability-grouped `Profile` and `libvt.profiles` host presets (#37)
+
+{class}`~libvt.config.Profile` replaces its flat attributes with frozen,
+hashable capability dataclasses ({class}`~libvt.config.Identity`,
+{class}`~libvt.config.QueryBehavior`, {class}`~libvt.config.ScreenBehavior`,
+{class}`~libvt.config.InputBehavior`, and
+{class}`~libvt.config.UnicodeBehavior`), and moves host-terminal presets
+({data}`~libvt.profiles.XTERM_PROFILE` and
+{data}`~libvt.profiles.LINUX_CONSOLE_PROFILE`, joined by
+{data}`~libvt.profiles.GHOSTTY_PROFILE` and
+{data}`~libvt.profiles.KITTY_PROFILE`) into {mod}`libvt.profiles`:
+
+```python
+# Before
+from libvt.config import LINUX_CONSOLE_PROFILE, Profile
+
+prof = Profile(reflow_on_resize=False, cursor_rgb=(1, 2, 3))
+
+# After
+from libvt.config import Profile, QueryBehavior, ScreenBehavior
+from libvt.profiles import LINUX_CONSOLE_PROFILE
+
+prof = Profile(
+    queries=QueryBehavior(cursor_rgb=(1, 2, 3)),
+    screen=ScreenBehavior(reflow_on_resize=False),
+)
+```
+
+### What's new
+
+#### East Asian Ambiguous width and alternate-screen `RIS` axes (#37)
+
+{attr}`~libvt.config.UnicodeBehavior.ambiguous_width` configures Unicode
+`East_Asian_Width=A` characters (`1` cell by default, `2` cells for CJK legacy
+layouts while keeping `U+FFFD` at width `1`), and
+{attr}`~libvt.config.ScreenBehavior.ris_alt_screen` lets profiles preserve an
+active alternate screen and saved primary buffer across `RIS` (`ESC c`).
+
 ## libvt 0.0.1a1 (2026-11-24)
 
 `libvt` 0.0.1a1 adds `OSC 4` and `OSC 10`–`12` palette and dynamic color

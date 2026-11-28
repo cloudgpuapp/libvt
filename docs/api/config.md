@@ -4,7 +4,13 @@
 .. automodule:: libvt.config
    :members:
    :no-private-members:
-   :exclude-members: Charset, SixelErasePolicy
+   :exclude-members: AmbiguousWidth, Charset, SixelErasePolicy
+
+.. py:type:: AmbiguousWidth
+   :module: libvt.config
+   :canonical: typing.Literal[1, 2]
+
+   Rendered column width for Unicode East Asian Ambiguous (``EA=A``) characters.
 
 .. py:type:: Charset
    :module: libvt.config

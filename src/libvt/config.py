@@ -7,6 +7,9 @@ import re
 import typing as t
 from dataclasses import dataclass
 
+#: East Asian Ambiguous (``EA=A``) cell width setting (``1`` Western, ``2`` CJK).
+type AmbiguousWidth = t.Literal[1, 2]
+
 #: Supported ``G0``..``G3`` character-set designators (US-ASCII, DEC Special, UK).
 type Charset = t.Literal["B", "0", "A"]
 
@@ -52,9 +55,16 @@ class ColorScheme(enum.IntEnum):
     LIGHT = 2
 
 
+class RisAltScreenBehavior(enum.StrEnum):
+    """How ``RIS`` (``ESC c``) handles an active ``?47``/``?1047``/``?1049`` screen."""
+
+    EXIT_TO_PRIMARY = "exit_to_primary"
+    KEEP_ACTIVE_SCREEN = "keep_active_screen"
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
-class Profile:
-    r"""Terminal identity responses and compatibility switches.
+class Identity:
+    """Device identification strings and ``OSC 7501`` capability advertisement.
 
     Attributes
     ----------
@@ -69,90 +79,7 @@ class Profile:
     osc_7501_capabilities : str
         Payload body returned for ``OSC 7501 ; ?`` queries when enabled
         (``""`` when unsupported, ``"?"`` for ``tmux``, or full capability
-        list on ``DEFAULT_PROFILE``).
-    color_scheme : ColorScheme
-        Default scheme reported for ``CSI ? 996 n`` color-scheme queries.
-    fg_rgb : tuple[int, int, int]
-        Default foreground 8-bit RGB reported for ``OSC 10 ; ?``.
-    bg_rgb : tuple[int, int, int]
-        Default background 8-bit RGB reported for ``OSC 11 ; ?``.
-    cursor_rgb : tuple[int, int, int]
-        Default cursor 8-bit RGB reported for ``OSC 12 ; ?``.
-    pending_wrap_phantom_col : bool
-        When ``True`` (``TMUX_PROFILE``), ``pending_wrap`` treats the cursor as
-        occupying phantom column ``cols`` across ``EL``/``ED``, ``ECH``/``ICH``/
-        ``DCH``, vertical motions, ``DECRC``, ``CPR``, and ``CUB`` / ``BS``,
-        matching ``tmux``'s ``screen-write.c``.
-    vs15_narrows_wide_emoji : bool
-        When ``True`` (default), ``U+FE0E`` narrows standalone wide emoji
-        listed in ``emoji-variation-sequences.txt`` from ``2`` columns to ``1``.
-        ``False`` on ``TMUX_PROFILE`` to match ``tmux 3.8a``.
-    vs16_always_wide : bool
-        When ``True``, ``U+FE0F`` widens any narrow spacing base rather than
-        only ``emoji-variation-sequences.txt`` bases.
-    tmux_window_rename : bool
-        When ``True`` (``TMUX_PROFILE``), ``ESC k <name> ESC \`` is consumed as
-        a window-rename control string rather than printed onto the grid.
-    reflow_on_resize : bool
-        Default reflow behavior for :meth:`~libvt.terminal.Terminal.resize`
-        when ``reflow=None`` (``True`` on ``DEFAULT_PROFILE`` and
-        ``TMUX_PROFILE``, ``False`` on ``XTERM_PROFILE``).
-    ed3_clears_scrollback_on_alt : bool
-        When ``True`` (``XTERM_PROFILE`` and ``TMUX_PROFILE``), ``CSI 3 J``
-        executed while the alternate screen is active still clears primary
-        scrollback history.
-    hpr_vpr_enabled : bool
-        When ``True``, ``HPR`` (``CSI Ps a``) and ``VPR`` (``CSI Ps e``) move
-        the cursor relatively; when ``False`` (``TMUX_PROFILE``), both are
-        quietly ignored.
-    il_dl_resets_col : bool
-        When ``True`` (ECMA-48 / ``xterm`` / ``Ghostty``), ``IL`` and ``DL``
-        move the cursor to the active left margin; when ``False``
-        (``TMUX_PROFILE``), the cursor column is preserved.
-    rep_wraps : bool
-        When ``True`` (default and ``tmux >= 3.9``), ``REP`` (``CSI Ps b``)
-        autowraps across the right margin; when ``False`` (``tmux <= 3.8``),
-        ``REP`` halts at phantom column ``cols``.
-    default_g1_charset : Charset
-        Initial ``G1`` character-set designation on startup and ``RIS``
-        (``"B"`` US-ASCII by default).
-    decstr_enabled : bool
-        When ``True`` (default), ``DECSTR`` (``CSI ! p``) performs a soft
-        terminal reset; when ``False`` (``TMUX_PROFILE``), ``CSI ! p`` is
-        ignored, matching ``tmux``'s ``input.c``.
-    ed2_scrolls_primary_to_history : bool
-        When ``True`` (``TMUX_PROFILE``), primary-screen ``CSI 2 J`` (and
-        ``CSI J`` with cursor at ``(0, 0)``) scrolls rows up to the last
-        non-empty or image-bearing row into scrollback before clearing with
-        ``BCE``, matching ``tmux``'s ``scroll-on-clear`` default.
-    declrmm_enabled : bool
-        When ``True`` (default), DEC mode ``?69`` (``DECLRMM``) enables
-        ``DECSLRM`` horizontal margins on ``CSI Pl ; Pr s``; when ``False``
-        (``TMUX_PROFILE``), ``?69`` is unrecognized and any ``CSI ... s``
-        executes ``SCOSC`` cursor save, matching ``tmux``'s ``input.c``.
-    top_margin_scrolls_to_history : bool
-        When ``True`` (``TMUX_PROFILE``), primary-screen full-width upward
-        scrolls (``LF``, ``IND``, ``NEL``, ``SU``) push ``DECSTBM``'s top row
-        into scrollback even when ``top > 0``, matching ``tmux``'s
-        ``grid_scroll_history_region``.
-    separate_alt_save_cursor : bool
-        When ``True`` (``TMUX_PROFILE``), ``DECSC`` / ``SCOSC`` uses an
-        independent cursor save slot rather than sharing primary-screen state
-        with ``?1049h`` / ``?1049l`` (and DEC ``?1048`` is unrecognized),
-        matching ``tmux``'s ``ictx->old_cx`` vs ``s->saved_cx``.
-    cell_width_px : int
-        Nominal cell width in pixels used for ``CSI 14 t``, ``CSI 16 t``,
-        ``?1016``, ``?2048``, ``TIOCSWINSZ``, and ``SIXEL`` / Kitty cell-grid
-        geometry (default ``8``).
-    cell_height_px : int
-        Nominal cell height in pixels used for ``CSI 14 t``, ``CSI 16 t``,
-        ``?1016``, ``?2048``, ``TIOCSWINSZ``, and ``SIXEL`` / Kitty cell-grid
-        geometry (default ``16``).
-    sixel_erase_policy : SixelErasePolicy
-        How text overwrites and cell erases affect ``SIXEL`` placements:
-        ``"cell_mask"`` (default and ``tmux >= 3.9``) clears individual cells;
-        ``"whole_image"`` (``tmux <= 3.8``) deletes any intersected ``SIXEL``
-        placement.
+        list on :data:`DEFAULT_PROFILE`).
     """
 
     name: str = "libvt"
@@ -162,77 +89,229 @@ class Profile:
     osc_7501_capabilities: str = (
         "?:states=idle,working,done,blocked,error:kinds=permission,question,auth"
     )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class QueryBehavior:
+    """Terminal status-request and default-color query capabilities.
+
+    Attributes
+    ----------
+    decrqss_enabled : bool
+        Answer ``DECRQSS`` (``DCS $ q Pt ST``) requests (default ``True``).
+    xtgettcap_enabled : bool
+        Answer ``XTGETTCAP`` (``DCS + q <hex> ST``) capability queries
+        (default ``True``; ``False`` inside ``tmux`` panes).
+    kitty_keyboard_query_enabled : bool
+        Answer ``CSI ? u`` Kitty keyboard flag queries (default ``True``;
+        ``False`` inside ``tmux`` panes and ``xterm``).
+    color_scheme : ColorScheme
+        Default scheme reported for ``CSI ? 996 n`` color-scheme queries.
+    fg_rgb : tuple[int, int, int]
+        Default foreground 8-bit RGB reported for ``OSC 10 ; ?``.
+    bg_rgb : tuple[int, int, int]
+        Default background 8-bit RGB reported for ``OSC 11 ; ?``.
+    cursor_rgb : tuple[int, int, int]
+        Default cursor 8-bit RGB reported for ``OSC 12 ; ?``.
+    """
+
+    decrqss_enabled: bool = True
+    xtgettcap_enabled: bool = True
+    kitty_keyboard_query_enabled: bool = True
     color_scheme: ColorScheme = ColorScheme.DARK
     fg_rgb: tuple[int, int, int] = (0xE5, 0xE5, 0xE5)
     bg_rgb: tuple[int, int, int] = (0x1E, 0x1E, 0x1E)
     cursor_rgb: tuple[int, int, int] = (0xE5, 0xE5, 0xE5)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ScreenBehavior:
+    r"""Grid, margin, reset, and pixel-geometry semantics.
+
+    Attributes
+    ----------
+    pending_wrap_phantom_col : bool
+        When ``True``, ``pending_wrap`` treats the cursor as occupying phantom
+        column ``cols`` across ``EL``/``ED``, ``ECH``/``ICH``/``DCH``, vertical
+        motions, ``DECRC``, ``CPR``, and ``CUB`` / ``BS``.
+    reflow_on_resize : bool
+        Default reflow behavior for :meth:`~libvt.terminal.Terminal.resize`
+        when ``reflow=None``.
+    ed3_clears_scrollback_on_alt : bool
+        When ``True``, ``CSI 3 J`` executed while the alternate screen is active
+        clears primary scrollback history.
+    ed2_scrolls_primary_to_history : bool
+        When ``True``, primary-screen ``CSI 2 J`` (and ``CSI J`` at ``(0, 0)``)
+        scrolls rows up to the last non-empty or image-bearing row into
+        scrollback before clearing with ``BCE``.
+    top_margin_scrolls_to_history : bool
+        When ``True``, primary-screen full-width upward scrolls push
+        ``DECSTBM``'s top row into scrollback even when ``top > 0``.
+    hpr_vpr_enabled : bool
+        When ``True``, ``HPR`` (``CSI Ps a``) and ``VPR`` (``CSI Ps e``) move
+        the cursor relatively; when ``False``, both are ignored.
+    il_dl_resets_col : bool
+        When ``True``, ``IL`` and ``DL`` move the cursor to the active left
+        margin; when ``False``, the cursor column is preserved.
+    rep_wraps : bool
+        When ``True``, ``REP`` (``CSI Ps b``) autowraps across the right
+        margin; when ``False``, ``REP`` halts at phantom column ``cols``.
+    default_g1_charset : Charset
+        Initial ``G1`` character-set designation on startup and ``RIS``.
+    decstr_enabled : bool
+        When ``True``, ``DECSTR`` (``CSI ! p``) performs a soft terminal reset;
+        when ``False``, ``CSI ! p`` is ignored.
+    declrmm_enabled : bool
+        When ``True``, DEC mode ``?69`` (``DECLRMM``) enables ``DECSLRM``
+        horizontal margins on ``CSI Pl ; Pr s``; when ``False``, ``?69`` is
+        unrecognized and ``CSI ... s`` executes ``SCOSC``.
+    separate_alt_save_cursor : bool
+        When ``True``, ``DECSC`` / ``SCOSC`` uses an independent cursor save
+        slot rather than sharing primary-screen state with ``?1049`` (and
+        ``?1048`` is unrecognized).
+    ris_alt_screen : RisAltScreenBehavior
+        Whether ``RIS`` (``ESC c``) exits to the primary screen
+        (``EXIT_TO_PRIMARY``) or resets the active alternate screen in place
+        while preserving primary history and saved cursor
+        (``KEEP_ACTIVE_SCREEN``).
+    allow_esc_k_title : bool
+        When ``True``, ``ESC k <name> ESC \`` is consumed as a window-rename
+        control string rather than printed onto the grid.
+    cell_width_px : int
+        Nominal cell width in pixels for ``CSI 14 t``, ``CSI 16 t``, ``?1016``,
+        ``?2048``, ``TIOCSWINSZ``, and ``SIXEL`` / Kitty geometry (default ``8``).
+    cell_height_px : int
+        Nominal cell height in pixels for ``CSI 14 t``, ``CSI 16 t``,
+        ``?1016``, ``?2048``, ``TIOCSWINSZ``, and ``SIXEL`` / Kitty geometry
+        (default ``16``).
+    sixel_erase_policy : SixelErasePolicy
+        How text overwrites and cell erases affect ``SIXEL`` placements
+        (``"cell_mask"`` or ``"whole_image"``).
+    """
+
     pending_wrap_phantom_col: bool = False
-    vs15_narrows_wide_emoji: bool = True
-    vs16_always_wide: bool = False
-    tmux_window_rename: bool = False
     reflow_on_resize: bool = True
     ed3_clears_scrollback_on_alt: bool = False
+    ed2_scrolls_primary_to_history: bool = False
+    top_margin_scrolls_to_history: bool = False
     hpr_vpr_enabled: bool = True
     il_dl_resets_col: bool = True
     rep_wraps: bool = True
     default_g1_charset: Charset = "B"
     decstr_enabled: bool = True
-    ed2_scrolls_primary_to_history: bool = False
     declrmm_enabled: bool = True
-    top_margin_scrolls_to_history: bool = False
     separate_alt_save_cursor: bool = False
+    ris_alt_screen: RisAltScreenBehavior = RisAltScreenBehavior.EXIT_TO_PRIMARY
+    allow_esc_k_title: bool = False
     cell_width_px: int = 8
     cell_height_px: int = 16
     sixel_erase_policy: SixelErasePolicy = "cell_mask"
 
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class InputBehavior:
+    """Protocol negotiation switches governing keyboard state mutations.
+
+    Attributes
+    ----------
+    kitty_keyboard_enabled : bool
+        Accept ``CSI > flags u``, ``CSI < n u``, and ``CSI = flags ; m u``
+        Kitty keyboard stack updates (default ``True``).
+    modify_other_keys_enabled : bool
+        Accept ``CSI > 4 ; Pv m`` / ``CSI > 4 n`` and ``CSI ? 4 m``
+        ``XTMODKEYS`` updates and queries (default ``True``).
+    """
+
+    kitty_keyboard_enabled: bool = True
+    modify_other_keys_enabled: bool = True
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class UnicodeBehavior:
+    """Unicode East Asian width and emoji variation-selector semantics.
+
+    Attributes
+    ----------
+    ambiguous_width : AmbiguousWidth
+        Rendered cell width of Unicode ``East_Asian_Width=A`` (Ambiguous)
+        characters excluding ``U+FFFD`` (``1`` Western default, ``2`` CJK
+        legacy width).
+    vs15_narrows_wide_emoji : bool
+        When ``True`` (default), ``U+FE0E`` narrows standalone wide emoji
+        listed in ``emoji-variation-sequences.txt`` from ``2`` columns to ``1``.
+    vs16_always_wide : bool
+        When ``True``, ``U+FE0F`` widens any narrow spacing base rather than
+        only ``emoji-variation-sequences.txt`` bases.
+    """
+
+    ambiguous_width: AmbiguousWidth = 1
+    vs15_narrows_wide_emoji: bool = True
+    vs16_always_wide: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Profile:
+    """Peer-neutral terminal capability profile composed of domain groups.
+
+    Attributes
+    ----------
+    identity : Identity
+        Device attributes, ``XTVERSION`` banner, and ``OSC 7501`` capabilities.
+    queries : QueryBehavior
+        Status-request switches and default RGB / color-scheme values.
+    screen : ScreenBehavior
+        Grid wrapping, margin, reset, ``ESC k`` rename, and pixel geometry rules.
+    input : InputBehavior
+        Keyboard protocol state switches (Kitty ``CSI u`` and ``XTMODKEYS``).
+    unicode : UnicodeBehavior
+        East Asian Ambiguous cell width and variation-selector rules.
+    """
+
+    identity: Identity = Identity()
+    queries: QueryBehavior = QueryBehavior()
+    screen: ScreenBehavior = ScreenBehavior()
+    input: InputBehavior = InputBehavior()
+    unicode: UnicodeBehavior = UnicodeBehavior()
+
     @classmethod
     def tmux(cls, version: tuple[int, int] | str = "3.8a") -> Profile:
-        """Build a version-specific ``tmux`` compatibility :class:`Profile`.
-
-        Parameters
-        ----------
-        version : tuple[int, int] | str
-            ``(major, minor)`` tuple or ``tmux -V`` version string such as
-            ``"3.8a"``, ``"tmux 3.8-rc3"``, or ``"next-3.9"``.
-
-        Returns
-        -------
-        Profile
-            Configured ``tmux`` compatibility profile.
-
-        Raises
-        ------
-        ValueError
-            If *version* cannot be parsed as a ``tmux`` version identifier.
-        """
+        """Build a version-specific ``tmux`` compatibility :class:`Profile`."""
         major, minor = _parse_tmux_version(version)
         at_least_3_9 = (major, minor) >= (3, 9)
         return cls(
-            name="tmux",
-            osc_7501_capabilities="?",
-            pending_wrap_phantom_col=True,
-            vs15_narrows_wide_emoji=False,
-            tmux_window_rename=True,
-            ed3_clears_scrollback_on_alt=True,
-            hpr_vpr_enabled=False,
-            il_dl_resets_col=False,
-            rep_wraps=at_least_3_9,
-            decstr_enabled=False,
-            ed2_scrolls_primary_to_history=True,
-            declrmm_enabled=False,
-            top_margin_scrolls_to_history=True,
-            separate_alt_save_cursor=True,
-            sixel_erase_policy="cell_mask" if at_least_3_9 else "whole_image",
-        )
-
-    @classmethod
-    def linux_console(cls) -> Profile:
-        """Build a Linux virtual-console compatibility :class:`Profile`."""
-        return cls(
-            name="linux",
-            osc_7501_capabilities="",
-            reflow_on_resize=False,
-            default_g1_charset="0",
+            identity=Identity(
+                name="tmux",
+                da1=b"\x1b[?1;2c",
+                da2=b"\x1b[>84;0;0c",
+                xtversion=f"tmux {major}.{minor}",
+                osc_7501_capabilities="?" if at_least_3_9 else "",
+            ),
+            queries=QueryBehavior(
+                decrqss_enabled=True,
+                xtgettcap_enabled=False,
+                kitty_keyboard_query_enabled=False,
+            ),
+            screen=ScreenBehavior(
+                pending_wrap_phantom_col=True,
+                ed3_clears_scrollback_on_alt=True,
+                ed2_scrolls_primary_to_history=True,
+                top_margin_scrolls_to_history=True,
+                hpr_vpr_enabled=False,
+                il_dl_resets_col=False,
+                rep_wraps=at_least_3_9,
+                decstr_enabled=False,
+                declrmm_enabled=False,
+                separate_alt_save_cursor=True,
+                ris_alt_screen=RisAltScreenBehavior.KEEP_ACTIVE_SCREEN,
+                allow_esc_k_title=True,
+                sixel_erase_policy="cell_mask" if at_least_3_9 else "whole_image",
+            ),
+            input=InputBehavior(
+                kitty_keyboard_enabled=False,
+            ),
+            unicode=UnicodeBehavior(
+                vs15_narrows_wide_emoji=False,
+            ),
         )
 
 
@@ -261,7 +340,7 @@ class Policy:
         ``CSI ? 996 n`` palette and color-scheme replies (default ``True``).
     allow_program_status_query : bool
         Permit ``OSC 7501 ; ?`` capability replies whenever
-        ``profile.osc_7501_capabilities`` is non-empty (default ``True``).
+        ``profile.identity.osc_7501_capabilities`` is non-empty (default ``True``).
     allow_unsafe_uris : bool
         Allow schemes outside ``http://``, ``https://``, and ``mailto:`` in
         HTML ``<a href>`` output (default ``False``).
@@ -372,19 +451,8 @@ class Limits:
 #: Default modern VT500 / ``Ghostty``-aligned terminal profile.
 DEFAULT_PROFILE: Profile = Profile()
 
-#: ``xterm`` compatibility profile (no resize reflow, alt-screen ``ED 3`` clear).
-XTERM_PROFILE: Profile = Profile(
-    name="xterm",
-    osc_7501_capabilities="",
-    reflow_on_resize=False,
-    ed3_clears_scrollback_on_alt=True,
-)
-
 #: ``tmux 3.8a`` inner-pane compatibility profile.
 TMUX_PROFILE: Profile = Profile.tmux("3.8a")
-
-#: Linux virtual-console compatibility profile.
-LINUX_CONSOLE_PROFILE: Profile = Profile.linux_console()
 
 #: Default host security and query policy.
 DEFAULT_POLICY: Policy = Policy()
@@ -400,14 +468,19 @@ __all__ = [
     "DEFAULT_OSC7_HOSTS",
     "DEFAULT_POLICY",
     "DEFAULT_PROFILE",
-    "LINUX_CONSOLE_PROFILE",
     "TMUX_CAPTURE_POLICY",
     "TMUX_PROFILE",
-    "XTERM_PROFILE",
+    "AmbiguousWidth",
     "Charset",
     "ColorScheme",
+    "Identity",
+    "InputBehavior",
     "Limits",
     "Policy",
     "Profile",
+    "QueryBehavior",
+    "RisAltScreenBehavior",
+    "ScreenBehavior",
     "SixelErasePolicy",
+    "UnicodeBehavior",
 ]

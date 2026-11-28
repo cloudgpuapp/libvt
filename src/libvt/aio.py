@@ -185,8 +185,8 @@ def _validate_pty_dims(rows: int, cols: int) -> None:
 
 
 def _pack_winsize(rows: int, cols: int, profile: Profile) -> bytes:
-    xpixel = min(65_535, max(0, cols * profile.cell_width_px))
-    ypixel = min(65_535, max(0, rows * profile.cell_height_px))
+    xpixel = min(65_535, max(0, cols * profile.screen.cell_width_px))
+    ypixel = min(65_535, max(0, rows * profile.screen.cell_height_px))
     return struct.pack("HHHH", rows, cols, xpixel, ypixel)
 
 
