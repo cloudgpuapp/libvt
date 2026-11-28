@@ -1,10 +1,27 @@
 # Changelog
 
-## libvt 0.0.1a2 (Yet to be released)
+## libvt 0.0.1a3 (Yet to be released)
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+## libvt 0.0.1a2 (2026-11-28)
+
+`libvt` 0.0.1a2 splits {class}`~libvt.config.Profile` into capability groups
+with {mod}`libvt.profiles` host presets, moves `tmux` support into decoupled
+{mod}`libvt.contrib.tmux` submodules (adding
+{class}`~libvt.contrib.tmux.control.TmuxControlParser` and sans-I/O
+{class}`~libvt.contrib.tmux.control.TmuxPaneSync`), and narrows top-level
+{mod}`libvt` behind lazy PEP 562 imports. It also converts
+{class}`~libvt.events.Event` to an open base class with `OSC 633` shell
+integration and `OSC 9`/`99`/`777` {class}`~libvt.events.Notification` events,
+holds {attr}`Snapshot.appearance <libvt.terminal.Snapshot.appearance>` across
+`?2026` redraws, adds stateful `XTSMGRAPHICS`, `XTSAVE`/`XTRESTORE`, Kitty
+alternate-key and associated-text encoding, and bidirectional
+{class}`~libvt.aio.AsyncSession` writes, and certifies `PyPy 3.12` in CI. See
+{doc}`topics/protocols-and-input`, {doc}`topics/sync-and-asyncio`, and
+{doc}`migration` for upgrade details.
 
 ### Breaking changes
 
