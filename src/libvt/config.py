@@ -9,11 +9,20 @@ from dataclasses import dataclass
 #: East Asian Ambiguous (``EA=A``) cell width setting (``1`` Western, ``2`` CJK).
 type AmbiguousWidth = t.Literal[1, 2]
 
-#: Supported ``G0``..``G3`` character-set designators (US-ASCII, DEC Special, UK).
-type Charset = t.Literal["B", "0", "A"]
+#: Supported ``G0``..``G3`` charsets (US-ASCII, DEC Special, UK, CP437).
+type Charset = t.Literal["B", "0", "A", "U"]
 
 #: ``SIXEL`` cell-overwrite and rectangular-erase clipping policy.
 type SixelErasePolicy = t.Literal["cell_mask", "whole_image"]
+
+
+class DeccolmBehavior(enum.StrEnum):
+    """How ``DECCOLM`` (``CSI ? 3 h`` / ``CSI ? 3 l``) handles column switching."""
+
+    IGNORE = "ignore"
+    CLEAR_ONLY = "clear_only"
+    GATED_BY_MODE_40 = "gated_by_mode_40"
+    ALWAYS = "always"
 
 
 class ColorScheme(enum.IntEnum):
@@ -231,6 +240,17 @@ class ScreenBehavior:
     sixel_erase_policy : SixelErasePolicy
         How text overwrites and cell erases affect ``SIXEL`` placements
         (``"cell_mask"`` or ``"whole_image"``).
+    deccolm : DeccolmBehavior
+        How ``DECCOLM`` (``CSI ? 3 h`` / ``CSI ? 3 l``) switches between 80 and
+        132 columns (default ``DeccolmBehavior.GATED_BY_MODE_40``, requiring
+        ``CSI ? 40 h`` first; ``DeccolmBehavior.ALWAYS`` honors ``?3``
+        unconditionally; ``DeccolmBehavior.CLEAR_ONLY`` clears and homes
+        without resizing; ``DeccolmBehavior.IGNORE`` ignores ``?3`` and
+        ``?40``). Resetting ``?3l`` when enabled selects 80 columns rather than
+        restoring a prior arbitrary width.
+    allow_encoding_switch : bool
+        When ``True``, ``ESC % G`` selects UTF-8 wire decoding and ``ESC % @``
+        selects legacy Latin-1 wire decoding (default ``False``).
     """
 
     pending_wrap_phantom_col: bool = False
@@ -251,6 +271,8 @@ class ScreenBehavior:
     cell_width_px: int = 8
     cell_height_px: int = 16
     sixel_erase_policy: SixelErasePolicy = "cell_mask"
+    deccolm: DeccolmBehavior = DeccolmBehavior.GATED_BY_MODE_40
+    allow_encoding_switch: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -508,6 +530,7 @@ __all__ = [
     "Charset",
     "ClipboardReadPolicy",
     "ColorScheme",
+    "DeccolmBehavior",
     "Identity",
     "InputBehavior",
     "Limits",

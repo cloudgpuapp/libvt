@@ -36,6 +36,7 @@ b'\x1bP>|XTerm(388)\x1b\\'
 from __future__ import annotations
 
 from libvt.config import (
+    DeccolmBehavior,
     Identity,
     InputBehavior,
     Profile,
@@ -117,6 +118,8 @@ LINUX_CONSOLE_PROFILE: Profile = Profile(
         default_g1_charset="0",
         decstr_enabled=False,
         declrmm_enabled=False,
+        deccolm=DeccolmBehavior.IGNORE,
+        allow_encoding_switch=True,
     ),
     input=InputBehavior(
         kitty_keyboard_enabled=False,

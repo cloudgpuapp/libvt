@@ -14,10 +14,10 @@
 
 .. py:type:: Charset
    :module: libvt.config
-   :canonical: typing.Literal['B', '0', 'A']
+   :canonical: typing.Literal['B', '0', 'A', 'U']
 
    Supported ``G0``–``G3`` character-set designators (US-ASCII, DEC Special,
-   UK).
+   UK, IBM PC / CP437).
 
 .. py:type:: SixelErasePolicy
    :module: libvt.config

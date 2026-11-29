@@ -620,6 +620,7 @@ class Parser:
 
     __slots__ = (
         "_abort_dispatch_osc",
+        "_allow_encoding_switch",
         "_csi_colon_mask",
         "_csi_cur",
         "_csi_has_digit",
@@ -632,6 +633,7 @@ class Parser:
         "_dcs_final",
         "_dcs_params",
         "_encoding",
+        "_initial_encoding",
         "_intermediates",
         "_latin1",
         "_limits",
@@ -651,6 +653,7 @@ class Parser:
         self,
         *,
         encoding: ParserEncoding = "utf-8",
+        allow_encoding_switch: bool = False,
         tmux_passthrough: bool = True,
         tmux_window_rename: bool = False,
         abort_dispatch_osc: bool = False,
@@ -659,8 +662,10 @@ class Parser:
         if encoding not in ("utf-8", "latin-1"):
             msg = f"unsupported parser encoding: {encoding!r}"
             raise ValueError(msg)
+        self._initial_encoding: ParserEncoding = encoding
         self._encoding: ParserEncoding = encoding
         self._latin1: bool = encoding == "latin-1"
+        self._allow_encoding_switch: bool = allow_encoding_switch
         self._tmux_passthrough: bool = tmux_passthrough
         self._tmux_window_rename: bool = tmux_window_rename
         self._abort_dispatch_osc: bool = abort_dispatch_osc
@@ -690,6 +695,17 @@ class Parser:
     def encoding(self) -> ParserEncoding:
         """Return wire character encoding (``"utf-8"`` or ``"latin-1"``)."""
         return self._encoding
+
+    def set_encoding(self, encoding: ParserEncoding) -> None:
+        """Switch wire character encoding between ``"utf-8"`` and ``"latin-1"``."""
+        if encoding not in ("utf-8", "latin-1"):
+            msg = f"unsupported parser encoding: {encoding!r}"
+            raise ValueError(msg)
+        self._encoding = encoding
+        self._latin1 = encoding == "latin-1"
+        if self._latin1:
+            self._utf8.reset()
+            self._utf8_pending = False
 
     @property
     def state(self) -> ParserState:
@@ -728,6 +744,8 @@ class Parser:
     def reset(self) -> None:
         """Reset parser state and clear buffered partial sequences."""
         self._state = ParserState.GROUND
+        self._encoding = self._initial_encoding
+        self._latin1 = self._initial_encoding == "latin-1"
         self._utf8.reset()
         self._utf8_pending = False
         self._intermediates.clear()
@@ -898,13 +916,13 @@ class Parser:
         mv = memoryview(data).cast("B")
         n = len(mv)
         pos = 0
-        latin1 = self._latin1
         max_osc = self._limits.max_osc_bytes
         max_dcs = self._limits.max_dcs_bytes
         max_apc = self._limits.max_apc_bytes
 
         while pos < n:
             state = self._state
+            latin1 = self._latin1
 
             if state == ParserState.GROUND:
                 if latin1:
@@ -1175,7 +1193,14 @@ class Parser:
                     if len(self._intermediates) < MAX_INTERMEDIATES:
                         self._intermediates.append(b)
                 elif 0x30 <= b <= 0x7E:
-                    sink.on_esc(bytes(self._intermediates), b)
+                    inter_b = bytes(self._intermediates)
+                    if (
+                        self._allow_encoding_switch
+                        and inter_b == b"%"
+                        and b in (0x40, 0x47)
+                    ):
+                        self.set_encoding("latin-1" if b == 0x40 else "utf-8")
+                    sink.on_esc(inter_b, b)
                     self._intermediates.clear()
                     self._state = ParserState.GROUND
                 else:
