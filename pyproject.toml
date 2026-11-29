@@ -58,7 +58,7 @@ dev = [
   "pytest-cov",
   # Lint / typecheck
   "ruff>=0.17.3",
-  "ty>=0.0.58",
+  "ty==0.0.113",
   # Benchmark harness
   "click>=8.1",
   "pydantic>=2.12",
@@ -85,7 +85,7 @@ coverage = [
 ]
 lint = [
   "ruff>=0.17.3",
-  "ty>=0.0.58",
+  "ty==0.0.113",
 ]
 
 [build-system]
@@ -115,6 +115,7 @@ include = [
 python-preference = "system"
 
 [tool.uv.exclude-newer-package]
+ty = false
 gp-furo-theme = false
 gp-libs = false
 gp-sphinx = false
@@ -140,13 +141,6 @@ python-version = "3.12"
 
 [tool.ty.rules]
 blanket-ignore-comment = "error"
-
-[tool.ty.src]
-include = [
-  "scripts",
-  "src",
-  "tests",
-]
 
 [tool.ty.terminal]
 error-on-warning = true

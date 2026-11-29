@@ -6,6 +6,8 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+CI runs ty on the terminal package, test suite and development scripts at the supported Python targets. ([#70](https://github.com/tmux-python/libvt/pull/70))
+
 ## libvt 0.0.1a3 (2026-11-29)
 
 `libvt` 0.0.1a3 adds mode-40-gated `80`/`132`-column switching
