@@ -118,6 +118,7 @@ from libvt.screen import (
     Screen,
     ScreenSet,
     ScrollRegion,
+    _format_display_row,
     _HistoryView,
     format_rows_text,
     slice_grid,
@@ -800,10 +801,73 @@ class Snapshot:
         """Return ``O(1)`` immutable :class:`RowView` sequence over scrollback rows."""
         return _HistoryView(self._history, cols=self._cols)
 
+    def viewport(self, offset: int = 0) -> RegionView:
+        """Return a ``(rows, cols)`` :class:`~libvt.screen.RegionView` at *offset*.
+
+        Parameters
+        ----------
+        offset : int
+            Zero-based upward scroll offset in terminal rows. ``0`` returns the
+            captured active viewport; positive values scroll into retained
+            primary history (clamped to ``len(history)``). Alternate-screen
+            snapshots (:attr:`~libvt.terminal.Snapshot.active_is_alt` is
+            ``True``) always return their alternate viewport without blending
+            primary scrollback.
+
+        Returns
+        -------
+        RegionView
+            Immutable rectangular view with height
+            :attr:`~libvt.terminal.Snapshot.rows` and width
+            :attr:`~libvt.terminal.Snapshot.cols`.
+
+        Raises
+        ------
+        TypeError
+            If *offset* is not an ``int`` (or is a ``bool``).
+        ValueError
+            If *offset* is negative.
+        """
+        if isinstance(offset, bool) or not isinstance(offset, int):
+            msg = f"offset must be int, got {type(offset).__name__}"
+            raise TypeError(msg)
+        if offset < 0:
+            msg = f"offset must be >= 0, got {offset}"
+            raise ValueError(msg)
+        cols = self._cols
+        if self.active_is_alt or offset == 0 or not self._history:
+            return RegionView(self._rows, range(cols))
+        h_len = len(self._history)
+        v_rows = len(self._rows)
+        eff_offset = min(offset, h_len)
+        win_start = h_len - eff_offset
+        win_stop = win_start + v_rows
+        out_rows: list[_Row | FrozenRow] = []
+        for idx in range(win_start, min(win_stop, h_len)):
+            fr = self._history.at(idx)
+            if fr.used > cols or (
+                0 < fr.cols < cols
+                and fr.runs
+                and raw_width_bits(fr.attr_at(fr.cols - 1))
+                == int(WidthRole.SPACER_HEAD)
+            ):
+                out_rows.append(fr.thaw(cols))
+            else:
+                out_rows.append(fr)
+        if win_stop > h_len:
+            out_rows.extend(self._rows[: win_stop - h_len])
+        return RegionView(out_rows, range(cols))
+
     @property
     def lines(self) -> tuple[str, ...]:
         """Return right-trimmed text for every visible row in the snapshot."""
         return tuple(r.rstrip_text() for r in self._rows)
+
+    @property
+    def display_lines(self) -> tuple[str, ...]:
+        """Return space-padded text of width ``cols`` for every visible row."""
+        cols = self._cols
+        return tuple(_format_display_row(r, 0, cols) for r in self._rows)
 
     @property
     def text(self) -> str:
@@ -2332,6 +2396,11 @@ class Terminal:
     def lines(self) -> tuple[str, ...]:
         """Return right-trimmed visible lines of the active screen."""
         return self._screens.active.lines
+
+    @property
+    def display_lines(self) -> tuple[str, ...]:
+        """Return space-padded visible lines of width ``cols`` on the active screen."""
+        return self._screens.active.display_lines
 
     @property
     def text(self) -> str:
