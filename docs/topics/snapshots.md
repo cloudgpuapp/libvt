@@ -3,7 +3,7 @@
 # Snapshots
 
 {class}`libvt.Snapshot <libvt.terminal.Snapshot>` is a core runtime value type
-in {mod}`libvt`, not a test-only helper. Because
+in {mod}`libvt`. Because
 {class}`~libvt.terminal.Terminal` mutates its rows in place on every
 {meth}`~libvt.terminal.Terminal.feed` call, a `Snapshot` freezes the active
 viewport, scrollback history, cursor state, terminal modes, semantic prompt
@@ -94,9 +94,9 @@ isolated to the alternate screen without blending primary scrollback:
 ## Metadata, semantic zones, and `to_dict()`
 
 Alongside cell grids, each `Snapshot` records terminal metadata at that
-generation — `cursor`, `modes`, `title`, `cwd` (`OSC 7`), `prompt_zones`
-(`OSC 133`), `program_status` (`OSC 7501` / `OSC 9;4`), `appearance`, and
-`placements` — and exports a deterministic JSON-compatible dictionary via
+generation (`cursor`, `modes`, `title`, `cwd` from `OSC 7`, `prompt_zones`
+from `OSC 133`, `program_status` from `OSC 7501` and `OSC 9;4`, `appearance`,
+and `placements`) and exports a deterministic JSON-compatible dictionary via
 {meth}`~libvt.terminal.Snapshot.to_dict`:
 
 ```python

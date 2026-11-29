@@ -90,7 +90,7 @@ inline without extra dependencies or snapshot files:
 When a TUI, progress panel, or `tmux` layout spans many styled rows or dynamic
 IDs, [`vt_screen()`][vt_screen] and [`serialize_vt_snapshot()`][serialize_vt_snapshot]
 in `libvt.testing` emit escape-free boxes with run-length `styles:` spans while
-absorbing regex scrubber width changes inside `│` borders — with no extra
+absorbing regex scrubber width changes inside `│` borders with no extra
 dependencies (`unittest`, `assert`, `inline-snapshot`, or `pytest-regressions`):
 
 ```python

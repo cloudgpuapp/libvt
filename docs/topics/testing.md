@@ -4,18 +4,17 @@
 
 `libvt`'s testing stack builds on top of {class}`~libvt.terminal.Terminal` and
 immutable {doc}`snapshots` ({class}`~libvt.terminal.Snapshot` /
-{attr}`~libvt.terminal.Terminal.committed`), split into **three separate
-systems** so test suites only pull in what they use:
+{attr}`~libvt.terminal.Terminal.committed`), organized into three independent
+systems so test suites only install what they use:
 
-1. **Testing utilities ({mod}`libvt.testing`)** — shipped in core `libvt` with
-   zero third-party dependencies (`unittest`, plain `assert`,
-   `inline-snapshot`, `pytest-regressions`, or custom golden files).
-2. **Pytest plugin ({mod}`libvt.pytest_plugin`, `libvt[pytest]`)** —
-   import-light `vt_*` fixtures (`vt_terminal`, `vt_factory`, `vt_recorder`,
-   `vt_parser`, `vt_pty`) with no snapshot-tool coupling.
-3. **Syrupy `.ambr` adapter ({mod}`libvt.contrib.syrupy`, `libvt[syrupy]`)** —
-   adapts {mod}`libvt.testing` into
-   {class}`~libvt.contrib.syrupy.VtSnapshotExtension` for
+1. {mod}`libvt.testing` ships in core `libvt` with zero third-party
+   dependencies (`unittest`, plain `assert`, `inline-snapshot`,
+   `pytest-regressions`, or custom golden files).
+2. {mod}`libvt.pytest_plugin` (`libvt[pytest]`) provides import-light `vt_*`
+   fixtures (`vt_terminal`, `vt_factory`, `vt_recorder`, `vt_parser`, `vt_pty`)
+   with no snapshot-tool coupling.
+3. {mod}`libvt.contrib.syrupy` (`libvt[syrupy]`) adapts {mod}`libvt.testing`
+   into {class}`~libvt.contrib.syrupy.VtSnapshotExtension` for
    [syrupy](https://syrupy-project.github.io/syrupy/) and registers
    {fixture}`vt_snapshot` only when `syrupy` is active.
 
@@ -97,11 +96,11 @@ Naive string replacement shifts right-hand `│` borders whenever a PID, port, o
 duration changes character length. {func}`~libvt.testing.vt_screen` adapts
 scrubbing to the active screen regime:
 
-- **Fixed-row 2D screens (`alt=True` or `!DECAWM`)**: absorbs width deltas
-  between a matched token and its replacement into adjacent whitespace slack
-  inside the same `│`-delimited cell before shifting right-hand dividers.
-- **Primary autowrap streams (`alt=False`, `DECAWM`)**: coalesces contiguous
-  soft-wrapped row chains before regex matching and re-wraps to terminal width
+- Fixed-row 2D screens (`alt=True` or `!DECAWM`) absorb width deltas between a
+  matched token and its replacement into adjacent whitespace slack inside the
+  same `│`-delimited cell before shifting right-hand dividers.
+- Primary autowrap streams (`alt=False` and `DECAWM`) coalesce contiguous
+  soft-wrapped row chains before regex matching and re-wrap to terminal width
   without pulling cleared scrollback (`CSI 2 J` / `Ctrl-L`) back onscreen.
 
 ```python
