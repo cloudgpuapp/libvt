@@ -15,9 +15,9 @@ _Notes on the upcoming release will go here._
 {func}`~libvt.testing.format_vt_diff_lines` serialize terminal screens,
 snapshots, region slices, `tmux` captures, and duck-typed pane objects into
 escape-free Unicode viewport boxes with run-length `styles:` spans,
-regime-aware regex scrubbing, and TTY or ASCII-caret failure diffs — with no
-runtime or snapshot-tool dependencies. See
-{ref}`topics-snapshots` and {ref}`topics-testing` for details. (#66, #67)
+regime-aware regex scrubbing, and TTY or ASCII-caret failure diffs with no
+runtime or snapshot-tool dependencies. See {ref}`topics-snapshots` and
+{ref}`topics-testing` for details.
 
 #### `libvt.pytest_plugin`: Fixture documentation and `libvt[pytest]` extra (#66, #67)
 
@@ -25,7 +25,7 @@ Install `libvt[pytest]` for {mod}`libvt.pytest_plugin`'s {fixture}`vt_terminal`,
 {fixture}`vt_factory`, {fixture}`vt_recorder`, {fixture}`vt_parser`, and
 {fixture}`vt_pty` fixtures while keeping core `libvt` runtime `dependencies`
 empty and {mod}`libvt.pytest_plugin` free of third-party snapshot-tool
-dependencies. (#66, #67)
+dependencies.
 
 #### `libvt.contrib.syrupy`: Optional `.ambr` adapter and conditional `vt_snapshot` fixture (#66, #67)
 
@@ -33,7 +33,7 @@ Install `libvt[syrupy]` for `.ambr` golden-file testing.
 {class}`~libvt.contrib.syrupy.VtSnapshotExtension` adapts {mod}`libvt.testing`
 to `syrupy`, and `libvt_syrupy` registers {fixture}`vt_snapshot` automatically
 when `syrupy` is active in `pytest` while omitting it from `pytest --fixtures`
-when `syrupy` is uninstalled or disabled (`-p no:syrupy`). (#66, #67)
+when `syrupy` is uninstalled or disabled (`-p no:syrupy`).
 
 ### Development
 
