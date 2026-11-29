@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from libvt.config import (
+    DeccolmBehavior,
     Identity,
     InputBehavior,
     Policy,
@@ -163,6 +164,7 @@ def tmux_profile(
             xtsave_enabled=False,
             separate_alt_save_cursor=True,
             ris_alt_screen=RisAltScreenBehavior.KEEP_ACTIVE_SCREEN,
+            deccolm=DeccolmBehavior.CLEAR_ONLY,
             allow_esc_k_title=True,
             sixel_erase_policy="cell_mask" if at_least_3_9 else "whole_image",
         ),

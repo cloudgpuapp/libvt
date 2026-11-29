@@ -6,6 +6,34 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### What's new
+
+#### Mode-gated 80/132-column switching, `CP437` charset, and wire-encoding transitions (#58)
+
+{class}`~libvt.modes.Mode` adds {attr}`~libvt.modes.Mode.DECCOLM` (`?3`),
+{attr}`~libvt.modes.Mode.ALLOW_80_132` (`?40`), and
+{attr}`~libvt.modes.Mode.DECNCSM` (`?95`), governed by
+{attr}`ScreenBehavior.deccolm <libvt.config.ScreenBehavior.deccolm>`
+({class}`~libvt.config.DeccolmBehavior`).
+{data}`~libvt.config.DEFAULT_PROFILE` uses
+{attr}`~libvt.config.DeccolmBehavior.GATED_BY_MODE_40` with `?40` initially
+reset (`?3h` selects `132` columns and `?3l` selects `80` columns once `?40h`
+is enabled), {func}`~libvt.contrib.tmux.profile.tmux_profile` uses
+{attr}`~libvt.config.DeccolmBehavior.CLEAR_ONLY` so `tmux` retains
+authoritative pane geometry, and {data}`~libvt.profiles.LINUX_CONSOLE_PROFILE`
+uses {attr}`~libvt.config.DeccolmBehavior.IGNORE`.
+
+`G0`–`G3` character-set designations ({type}`~libvt.config.Charset`) add `'U'`
+(`IBM PC` / `CP437` `0xA0`–`0xFF` graphic mapping in `"latin-1"` parser mode).
+{class}`~libvt.parser.Parser` adds {meth}`~libvt.parser.Parser.set_encoding`
+and `allow_encoding_switch`, wired to
+{attr}`ScreenBehavior.allow_encoding_switch <libvt.config.ScreenBehavior.allow_encoding_switch>`
+(`False` by default; `True` on {data}`~libvt.profiles.LINUX_CONSOLE_PROFILE`)
+for ISO-2022 `DOCS` (`ESC % G` / `ESC % @`) transitions,
+{func}`~libvt.codec.explain` disassembles `ESC % G` and `ESC % @`, and
+{meth}`Terminal.feed_str <libvt.terminal.Terminal.feed_str>` raises
+{exc}`ValueError` when the wire encoding is `"latin-1"`.
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 `libvt` 0.0.1a2 splits {class}`~libvt.config.Profile` into capability groups

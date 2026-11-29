@@ -7,6 +7,7 @@ import binascii
 import collections
 import collections.abc
 import dataclasses
+import encodings.cp437
 import enum
 import html
 import itertools
@@ -50,6 +51,7 @@ from libvt.config import (
     Charset,
     ClipboardReadPolicy,
     ColorScheme,
+    DeccolmBehavior,
     Limits,
     Policy,
     Profile,
@@ -173,6 +175,10 @@ _DEC_SPECIAL_GRAPHICS = str.maketrans(
 )
 
 _UK_CHARSET = str.maketrans({"#": "£"})
+# IBM PC / CP437 ('U') graphic glyphs in GR 0xA0..0xFF (console_codes(4) / CP437).
+_CP437_HIGH_CHARSET = str.maketrans(
+    {chr(i): encodings.cp437.decoding_table[i] for i in range(0xA0, 0x100)},
+)
 
 _SAFE_URI_PREFIXES = ("https://", "http://", "mailto:")
 _PRINT_ASCII_RE = re.compile(rb"[\x20-\x7e]+")
@@ -997,6 +1003,11 @@ class Formatter:
     def _render_vt(self, snapshot: Snapshot) -> str:
         out: list[str] = []
         export_modes = snapshot.modes - TRANSIENT_SNAPSHOT_MODES
+        if Mode.DECCOLM in export_modes:
+            if Mode.ALLOW_80_132 in export_modes:
+                out.append("\x1b[?40h\x1b[?3h")
+            else:
+                out.append("\x1b[?40h\x1b[?3h\x1b[?40l")
         if not snapshot.active_is_alt:
             export_modes = export_modes - ALT_SCREEN_MODES
         else:
@@ -1109,12 +1120,13 @@ class Formatter:
             if raw & DEC_PRIVATE_MASK:
                 code = raw & ~DEC_PRIVATE_MASK
                 if mode not in (
+                    Mode.DECCOLM,
                     Mode.DECAWM,
                     Mode.AUTO_REPEAT,
                     Mode.DECTCEM,
                     Mode.ALTERNATE_SCROLL,
                     Mode.GRAPHEME_CLUSTERING,
-                ):
+                ) and not (mode == Mode.ALLOW_80_132 and Mode.DECCOLM in export_modes):
                     out.append(f"\x1b[?{code}h")
             else:
                 out.append(f"\x1b[{raw}h")
@@ -1779,10 +1791,15 @@ class Terminal:
             self._modes._enabled.add(Mode.LNM)
         self._parser = Parser(
             encoding=encoding,
+            allow_encoding_switch=profile.screen.allow_encoding_switch,
             tmux_window_rename=profile.screen.allow_esc_k_title,
             abort_dispatch_osc=policy.abort_dispatch_osc,
             limits=limits,
         )
+        self._docs_utf8_active: bool = encoding == "utf-8"
+        self._saved_docs_charset: (
+            tuple[tuple[Charset, Charset, Charset, Charset], int, int | None] | None
+        ) = None
         self._passthrough_parser: Parser | None = None
         self._sink = _TerminalSink(self)
         self._sgr_memo: dict[tuple[Style, CsiParams], Style] = {}
@@ -1894,6 +1911,11 @@ class Terminal:
     def parser_state(self) -> ParserState:
         """Return current :class:`~libvt.parser.ParserState`."""
         return self._parser.state
+
+    @property
+    def encoding(self) -> ParserEncoding:
+        """Return active wire character encoding (``"utf-8"`` or ``"latin-1"``)."""
+        return self._parser.encoding
 
     @property
     def at_ground_state(self) -> bool:
@@ -2883,6 +2905,7 @@ class Terminal:
         self._single_shift = None
         was_sync = self.synchronized
         if soft:
+            self._saved_docs_charset = None
             for mode_off in (
                 Mode.IRM,
                 Mode.DECOM,
@@ -2921,6 +2944,7 @@ class Terminal:
             else:
                 self._saved_primary = _SavedCursor(g_sets=def_g)
         else:
+            was_deccolm = self._modes.is_set(Mode.DECCOLM)
             keep_alt = (
                 self._screens.active_is_alt
                 and self._profile.screen.ris_alt_screen
@@ -2941,6 +2965,8 @@ class Terminal:
             self._held_sync_token = None
             self._epoch += 1
             self._parser.reset()
+            self._docs_utf8_active = self._encoding == "utf-8"
+            self._saved_docs_charset = None
             self._passthrough_parser = None
             if keep_alt:
                 self._screens.alternate.reset()
@@ -2961,6 +2987,17 @@ class Terminal:
                 self._prompt_zones.clear()
                 self._last_prompt_osc_code = 0
                 self._last_prompt_zone = None
+            if (
+                was_deccolm
+                and self._profile.screen.deccolm
+                in (DeccolmBehavior.GATED_BY_MODE_40, DeccolmBehavior.ALWAYS)
+                and self.cols != 80
+            ):
+                self._screens._resize_with_pins(
+                    rows=self.rows,
+                    cols=80,
+                    reflow=False,
+                )
             self._title = ""
             self._icon_title = ""
             self._window_name = ""
@@ -3051,6 +3088,12 @@ class Terminal:
         if mode == Mode.DECSC_1048 and self._profile.screen.separate_alt_save_cursor:
             return True
         if (
+            mode in (Mode.DECCOLM, Mode.ALLOW_80_132, Mode.DECNCSM)
+            and enabled
+            and not self._is_private_mode_supported(mode)
+        ):
+            return True
+        if (
             mode == Mode.MOUSE_SGR_PIXELS
             and enabled
             and (
@@ -3072,7 +3115,39 @@ class Terminal:
         self._invalidate_cache()
 
     def feed_str(self, text: str, /) -> None:
-        """Encode *text* as UTF-8 and feed into the terminal."""
+        """Encode *text* as UTF-8 and feed into the terminal.
+
+        Raises
+        ------
+        ValueError
+            When the parser wire encoding is ``"latin-1"`` (either on entry or
+            after an in-stream ``ESC % @`` switch with trailing characters).
+        """
+        if self._parser.encoding != "utf-8":
+            msg = (
+                "feed_str() requires 'utf-8' parser encoding; "
+                "encode bytes explicitly and call feed() in 'latin-1' mode"
+            )
+            raise ValueError(msg)
+        if not text:
+            return
+        if self._profile.screen.allow_encoding_switch and "@" in text:
+            pos = 0
+            n = len(text)
+            while pos < n:
+                if self._parser.encoding != "utf-8":
+                    msg = (
+                        "feed_str() cannot feed text after switching parser "
+                        "encoding to 'latin-1'; call feed() with encoded bytes"
+                    )
+                    raise ValueError(msg)
+                at_idx = text.find("@", pos)
+                if at_idx == -1:
+                    self.feed(text[pos:].encode("utf-8"))
+                    break
+                self.feed(text[pos : at_idx + 1].encode("utf-8"))
+                pos = at_idx + 1
+            return
         self.feed(text.encode("utf-8"))
 
     def feed(self, data: collections.abc.Buffer, /) -> None:
@@ -3128,7 +3203,7 @@ class Terminal:
             ):
                 body_re = (
                     _STR_BODY_LATIN1_RE
-                    if self._encoding == "latin-1"
+                    if self._parser.encoding == "latin-1"
                     else _STR_BODY_UTF8_RE
                 )
                 body_m = body_re.match(mv, idx)
@@ -3331,15 +3406,20 @@ class Terminal:
             return orig_row
         return orig_row - scroll_cnt
 
+    def _translate_charset_char(self, ch: str, cs: Charset) -> str:
+        if cs == "0":
+            return ch.translate(_DEC_SPECIAL_GRAPHICS)
+        if cs == "A":
+            return ch.translate(_UK_CHARSET)
+        if cs == "U" and self._parser.encoding == "latin-1":
+            return ch.translate(_CP437_HIGH_CHARSET)
+        return ch
+
     def _map_charset(self, text: str) -> str:
         if self._single_shift is not None:
             ch0_cs = self._g_sets[self._single_shift]
             self._single_shift = None
-            first = (
-                text[0].translate(_DEC_SPECIAL_GRAPHICS)
-                if ch0_cs == "0"
-                else (text[0].translate(_UK_CHARSET) if ch0_cs == "A" else text[0])
-            )
+            first = self._translate_charset_char(text[0], ch0_cs)
             if len(text) == 1:
                 return first
             return first + self._map_charset(text[1:])
@@ -3351,6 +3431,8 @@ class Terminal:
             return text.translate(_DEC_SPECIAL_GRAPHICS)
         if active_cs == "A":
             return text.translate(_UK_CHARSET)
+        if active_cs == "U" and self._parser.encoding == "latin-1":
+            return text.translate(_CP437_HIGH_CHARSET)
         return text
 
     def _write_slice_run(
@@ -4060,10 +4142,43 @@ class Terminal:
         elif intermediates in (b"(", b")", b"*", b"+"):
             slot = {b"(": 0, b")": 1, b"*": 2, b"+": 3}[intermediates]
             desig = chr(final)
-            if desig in ("0", "A", "B"):
+            if desig in ("0", "A", "B", "U"):
                 self._g_sets[slot] = desig
             else:
                 self._g_sets[slot] = "B"
+        elif intermediates == b"%" and final in (0x40, 0x47):  # ISO-2022 DOCS
+            if self._profile.screen.allow_encoding_switch:
+                if final == 0x47:  # ESC % G -> UTF-8
+                    if not self._docs_utf8_active:
+                        self._before_mutate()
+                        self._saved_docs_charset = (
+                            (
+                                self._g_sets[0],
+                                self._g_sets[1],
+                                self._g_sets[2],
+                                self._g_sets[3],
+                            ),
+                            self._gl,
+                            self._single_shift,
+                        )
+                        self._g_sets = [
+                            "B",
+                            self._profile.screen.default_g1_charset,
+                            "B",
+                            "B",
+                        ]
+                        self._gl = 0
+                        self._single_shift = None
+                        self._docs_utf8_active = True
+                elif self._docs_utf8_active:  # ESC % @ -> legacy 8-bit
+                    self._before_mutate()
+                    if self._saved_docs_charset is not None:
+                        saved_g, saved_gl, saved_ss = self._saved_docs_charset
+                        self._g_sets = list(saved_g)
+                        self._gl = saved_gl
+                        self._single_shift = saved_ss
+                        self._saved_docs_charset = None
+                    self._docs_utf8_active = False
         elif intermediates == b"#" and final == 0x38:  # DECALN
             self._before_mutate()
             fill = "E" * scr.cols
@@ -4113,6 +4228,12 @@ class Terminal:
         >>> Terminal(profile=tmux_profile())._is_private_mode_supported(Mode.DECLRMM)
         False
         """
+        deccolm_cfg = self._profile.screen.deccolm
+        if mode in (Mode.DECCOLM, Mode.ALLOW_80_132, Mode.DECNCSM) and deccolm_cfg in (
+            DeccolmBehavior.IGNORE,
+            DeccolmBehavior.CLEAR_ONLY,
+        ):
+            return False
         if mode == Mode.DECLRMM and not self._profile.screen.declrmm_enabled:
             return False
         if mode == Mode.DECSC_1048 and self._profile.screen.separate_alt_save_cursor:
@@ -4381,6 +4502,20 @@ class Terminal:
                         items.append((m, saved_alt))
                 elif m in self._saved_private_modes:
                     items.append((m, self._saved_private_modes[m]))
+        items.sort(
+            key=lambda item: (
+                0
+                if item[0] == Mode.DECNCSM
+                else (
+                    1
+                    if (
+                        item[0] != Mode.DECCOLM
+                        and not (item[0] == Mode.ALLOW_80_132 and not item[1])
+                    )
+                    else (2 if item[0] == Mode.DECCOLM else 3)
+                )
+            ),
+        )
         for m, saved_enabled in items:
             cur_enabled = (
                 self._screens.active_is_alt
@@ -4395,6 +4530,50 @@ class Terminal:
                 enabled=saved_enabled,
             )
 
+    def _apply_deccolm(self, *, enabled: bool) -> None:
+        deccolm_cfg = self._profile.screen.deccolm
+        if deccolm_cfg == DeccolmBehavior.IGNORE:
+            return
+        if deccolm_cfg == DeccolmBehavior.CLEAR_ONLY:
+            scr = self._screens.active
+            top, _, left, _ = self._effective_margins(scr)
+            decom = self._modes.is_set(Mode.DECOM)
+            self._set_cursor(
+                scr,
+                top if decom else 0,
+                left if decom else 0,
+                pending_wrap=False,
+            )
+            self._erase_display(scr, 2, selective=False)
+            return
+        if deccolm_cfg == DeccolmBehavior.GATED_BY_MODE_40 and not self._modes.is_set(
+            Mode.ALLOW_80_132
+        ):
+            return
+
+        self._before_mutate()
+        self._clear_cluster_anchor()
+        self._modes.set_mode(Mode.DECCOLM, enabled=enabled)
+        target_cols = 132 if enabled else 80
+        if self.cols != target_cols:
+            self.resize(rows=self.rows, cols=target_cols, reflow=False)
+        scr = self._screens.active
+        scr.scroll_region = ScrollRegion(
+            top=0,
+            bottom=scr.rows - 1,
+            left=0,
+            right=scr.cols - 1,
+        )
+        if not self._modes.is_set(Mode.DECNCSM):
+            bce_w, bce_e = self._bce_pair()
+            for r in range(scr.rows):
+                scr._rows[r].clear_range(0, scr.cols, bce_w, bce_e)
+                scr._rows[r].wrapped = False
+            if scr._gfx is not None:
+                scr._gfx.clear_active_screen(scr._scrolled_total, scr.rows)
+            self._notify_erase(Rect(0, 0, scr.rows, scr.cols), EraseCause.ED)
+        self._set_cursor(scr, 0, 0, pending_wrap=False)
+
     def _apply_mode(self, code: int, *, private: bool, enabled: bool) -> None:
         if not (0 <= code < DEC_PRIVATE_MASK):
             return
@@ -4406,6 +4585,16 @@ class Terminal:
 
         if mode == Mode.SYNCHRONIZED_OUTPUT:
             self._set_synchronized_output(enabled)
+            return
+
+        if mode == Mode.DECCOLM:
+            self._apply_deccolm(enabled=enabled)
+            return
+
+        if mode in (
+            Mode.ALLOW_80_132,
+            Mode.DECNCSM,
+        ) and not self._is_private_mode_supported(mode):
             return
 
         if mode == Mode.DECLRMM and not self._profile.screen.declrmm_enabled:
@@ -4778,8 +4967,19 @@ class Terminal:
                 return
             private = prefix == ord("?")
             code = params.raw_or_default(0, 0)
-            if private and (
-                (code == 69 and not self._profile.screen.declrmm_enabled)
+            if (
+                private
+                and code == 3
+                and self._profile.screen.deccolm == DeccolmBehavior.CLEAR_ONLY
+            ):
+                pm = int(DecrpmValue.PERMANENTLY_RESET)
+            elif private and (
+                (
+                    code in (3, 40, 95)
+                    and self._profile.screen.deccolm
+                    in (DeccolmBehavior.IGNORE, DeccolmBehavior.CLEAR_ONLY)
+                )
+                or (code == 69 and not self._profile.screen.declrmm_enabled)
                 or (code == 1048 and self._profile.screen.separate_alt_save_cursor)
                 or (
                     code == 1016
@@ -6269,7 +6469,8 @@ class Terminal:
                 if self._passthrough_depth == 0:
                     if self._passthrough_parser is None:
                         self._passthrough_parser = Parser(
-                            encoding=self._encoding,
+                            encoding=self._parser.encoding,
+                            allow_encoding_switch=self._profile.screen.allow_encoding_switch,
                             tmux_window_rename=self._profile.screen.allow_esc_k_title,
                             abort_dispatch_osc=self._policy.abort_dispatch_osc,
                             limits=self._limits,
@@ -6277,7 +6478,8 @@ class Terminal:
                     inner_parser = self._passthrough_parser
                 else:
                     inner_parser = Parser(
-                        encoding=self._encoding,
+                        encoding=self._parser.encoding,
+                        allow_encoding_switch=self._profile.screen.allow_encoding_switch,
                         tmux_window_rename=self._profile.screen.allow_esc_k_title,
                         abort_dispatch_osc=self._policy.abort_dispatch_osc,
                         limits=self._limits,

@@ -196,6 +196,9 @@ def explain(data: collections.abc.Buffer | str) -> tuple[ExplainedSpan, ...]:
             if inter in ("(", ")", "*", "+"):
                 slot = {"(": "G0", ")": "G1", "*": "G2", "+": "G3"}[inter]
                 spans.append(ExplainedSpan("ESC", "SCS", f"{slot} -> {fin!r}"))
+            elif inter == "%" and fin in ("@", "G"):
+                target = "UTF-8" if fin == "G" else "legacy"
+                spans.append(ExplainedSpan("ESC", "DOCS", f"encoding -> {target}"))
             else:
                 spans.append(ExplainedSpan("ESC", f"ESC {inter}{fin}", f"{inter}{fin}"))
         elif isinstance(act, CsiDispatch):
