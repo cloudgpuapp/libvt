@@ -48,6 +48,9 @@ def _child_env() -> dict[str, str]:
 
 
 def _run_in_pty(argv: list[str], env: dict[str, str]) -> tuple[int, str]:
+    if sys.platform == "win32":
+        pytest.skip("POSIX pty.openpty() required")
+
     import pty
 
     master_fd, slave_fd = pty.openpty()
@@ -517,7 +520,7 @@ def test_live_tmux_server_vs_pure_terminal_snapshot_parity(
     """Real ``tmux`` daemon capture matches pure in-memory ``Terminal`` snapshot."""
     sock = tmp_path / "vt-syrupy.sock"
     payload = (
-        b"\x1b[?1049h\x1b[2J\x1b[H\x1b[?2004h"
+        b"\x1b[?1049h\x1b[2J\x1b[H\x1b[?1006h"
         b"\x1b[1;34mHeader\x1b[0m\r\nRow 2 " + "日本".encode()
     )
     hex_payload = payload.hex()
