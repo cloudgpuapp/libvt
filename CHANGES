@@ -1,10 +1,24 @@
 # Changelog
 
-## libvt 0.0.1a3 (Yet to be released)
+## libvt 0.0.1a4 (Yet to be released)
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+## libvt 0.0.1a3 (2026-11-29)
+
+`libvt` 0.0.1a3 adds mode-40-gated `80`/`132`-column switching
+({class}`~libvt.config.DeccolmBehavior`), `IBM PC` / `CP437` (`'U'`) graphic
+charset designations, and opt-in ISO-2022 `DOCS` wire-encoding transitions for
+legacy terminal streams. It also adds column-padded `display_lines` export and
+stateless {meth}`Snapshot.viewport <libvt.terminal.Snapshot.viewport>`
+scrollback paging, and expands {mod}`libvt.contrib.tmux` with
+cursor/keypad/key-mode metadata, bounded `history_lines` capture,
+`%layout-change` resizing, and in-place
+{meth}`TmuxPaneSync.resync <libvt.contrib.tmux.control.TmuxPaneSync.resync>`.
+See {ref}`topics-migrating-from-pyte` for migration details and runnable
+examples.
 
 ### What's new
 
