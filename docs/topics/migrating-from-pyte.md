@@ -258,9 +258,11 @@ When observing a `tmux` pane via {mod}`libvt.contrib.tmux`
 {func}`~libvt.contrib.tmux.profile.tmux_profile` sets
 {attr}`DeccolmBehavior.CLEAR_ONLY <libvt.config.DeccolmBehavior.CLEAR_ONLY>` and
 {data}`~libvt.contrib.tmux.profile.TMUX_OBSERVER_POLICY` sets
-`emit_replies=False`. `tmux` remains authoritative for pane geometry across live
-attachment, and passive observation never writes duplicate query replies back to
-the application.
+`emit_replies=False`. `tmux` remains authoritative for pane geometry across
+`%layout-change` notifications and
+{meth}`TmuxPaneSync.resync <libvt.contrib.tmux.control.TmuxPaneSync.resync>`,
+and passive observation never writes duplicate query replies back to the
+application.
 
 ## Compatibility matrix and documented omissions
 

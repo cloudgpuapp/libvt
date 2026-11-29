@@ -409,6 +409,25 @@ def test_capture_overline_scoping_ntf_wraps_and_command_bundle() -> None:
     assert cmd_38.trim_trailing is True
     assert cmd_38.has_joined is False
 
+    cmd_37 = build_tmux_capture_command(
+        "%1",
+        tmux_version="3.7-openbsd",
+        history_lines=25,
+        nonce="NONCE_37",
+    )
+    assert cmd_37.flagged is True
+    assert cmd_37.has_joined is False
+    assert cmd_37.history_lines == 25
+    assert cmd_37.argv[
+        cmd_37.argv.index("capture-pane") + 1 : cmd_37.argv.index("capture-pane") + 3
+    ] == ("-S", "-25")
+    cmd_zero = build_tmux_capture_command("%1", history_lines=0, nonce="NONCE_Z0")
+    assert cmd_zero.argv[
+        cmd_zero.argv.index("capture-pane") + 1 : cmd_zero.argv.index("capture-pane")
+        + 3
+    ] == ("-S", "0")
+    assert tmux_profile("tmux master").queries.decrqss_enabled is True
+
     cmd_36 = build_tmux_capture_command("%1", tmux_version="3.6", nonce="NONCE_36")
     assert "-T" in cmd_36.argv
     assert "-F" not in cmd_36.argv
@@ -754,6 +773,321 @@ def test_tmux_control_live_pane_sync_with_pending_escape() -> None:
         assert sync.terminal is not None
         assert sync.terminal[0].text == "PREPOST"
         assert sync.terminal[0, 3].style.fg == AnsiColor.RED
+        assert sync.terminal.drain_replies() == b""
+    finally:
+        if proc is not None:
+            proc.kill()
+            proc.wait()
+        subprocess.run(
+            ["tmux", "-L", sock, "kill-server"],
+            check=False,
+            capture_output=True,
+        )
+
+
+def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> None:
+    """Extended metadata, ``history_lines``, ``%layout-change``, and ``resync``."""
+    from libvt.contrib.tmux import (
+        TmuxAttachPhase,
+        TmuxCommandBlock,
+        TmuxContinue,
+        TmuxLayoutChange,
+        TmuxPaneSync,
+        TmuxPause,
+    )
+    from libvt.screen import CursorShape
+    from libvt.terminal import ResyncReason
+
+    # 31-field TMUX_METADATA_FORMAT with cursor_shape, cursor_blinking, keypad_flag,
+    # pane_key_mode, and tab-containing pane_title:
+    ext_line = (
+        "10\t4\t2\t1\t1\t0\t4294967295\t4294967295\t0\t3\t"
+        "0\t0\t1\t0\t1\t0\t0\t0\t0\t\t\t50\t2000\t0\t12\t"
+        "bar\t0\t1\tExt 2\t/work/repo\tmy\ttitle"
+    )
+    meta = TmuxPaneMetadata.from_format_line(ext_line)
+    assert meta.cursor_shape == CursorShape.BAR
+    assert meta.cursor_blinking is False
+    assert meta.keypad_flag is True
+    assert meta.modify_other_keys == 2
+    assert meta.cwd == "/work/repo"
+    assert meta.title == "my\ttitle"
+
+    # Bounded history_lines=2 with history_size=50 and stripped bottom rows:
+    bounded = decode_tmux_capture(
+        ["H48", "H49", "V0", "V1"],
+        metadata=meta,
+        post_metadata=meta,
+        history_lines=2,
+    )
+    assert bounded.metadata == meta
+    assert bounded.post_metadata == meta
+    assert "cursor_shape" not in bounded.completeness.unexposed_fields
+    assert bounded.terminal.cursor.shape == CursorShape.BAR
+    assert bounded.terminal.cursor.blinking is False
+    assert bounded.terminal.modes.is_set(Mode.APPLICATION_KEYPAD)
+    assert bounded.terminal.modify_other_keys == 2
+    assert [r.text for r in bounded.snapshot.history] == ["H48", "H49"]
+    assert bounded.snapshot.lines == ("V0", "V1", "", "")
+    assert (bounded.snapshot.scrolled_total, bounded.snapshot.evicted_total) == (50, 48)
+    assert bounded.snapshot.viewport(2).lines == ("H48", "H49", "V0", "V1")
+
+    with pytest.raises(ValueError, match="history_lines"):
+        decode_tmux_capture(["V0"], history_lines=-1)
+    with pytest.raises(TypeError, match="history_lines"):
+        build_tmux_capture_command("%0", history_lines=True)  # type: ignore[arg-type]
+
+    # TmuxPaneSync: attach -> %layout-change V1/V2 -> %pause -> in-place resync.
+    sync = TmuxPaneSync("%1", tmux_version="3.8a", history_lines=5)
+    cmd1 = sync.begin_attach()
+    marker1 = cmd1.rsplit("'", 2)[1].encode("ascii")
+    cmd2 = sync.handle_event(
+        TmuxCommandBlock(timestamp=1, command_number=1, flags=1, lines=(marker1,))
+    )
+    assert cmd2 is not None and "-S -5" in cmd2
+    nonce1 = cmd2.split(":PRE:", 1)[0].rsplit("'", 1)[1]
+    pre1 = (
+        "8\t2\t3\t0\t1\t0\t4294967295\t4294967295\t0\t1\t"
+        "0\t0\t1\t0\t0\t0\t0\t0\t0\t\t\t0\t200\t0\t1\t"
+        "block\t1\t0\tVT10x\t/tmp\tt1"
+    )
+    blocks1 = [
+        [f"{nonce1}:PRE:{pre1}".encode()],
+        [f"{nonce1}:CAPTURE".encode()],
+        [b"- abc", b"- "],
+        [f"{nonce1}:SAVED".encode()],
+        [b""],
+        [f"{nonce1}:POST:{pre1}".encode()],
+        [],
+        [],
+    ]
+    for i, lines_b in enumerate(blocks1, start=2):
+        assert (
+            sync.handle_event(
+                TmuxCommandBlock(
+                    timestamp=1,
+                    command_number=i,
+                    flags=1,
+                    lines=tuple(lines_b),
+                )
+            )
+            is None
+        )
+    assert sync.phase == TmuxAttachPhase.LIVE
+    live_term = sync.terminal
+    assert live_term is not None
+    assert (live_term.rows, live_term.cols) == (2, 8)
+
+    # V1 layout change (visible_layout zoomed to 20x5 while unzoomed layout is 10x2):
+    sync.handle_event(
+        TmuxLayoutChange(
+            window_id="@1",
+            layout="a1b2,20x5,0,0{9x5,0,0,0,10x5,10,0,1}",
+            visible_layout="c3d4,20x5,0,0,1",
+            raw_flags="*Z",
+        )
+    )
+    assert (live_term.rows, live_term.cols) == (5, 20)
+
+    # V2 JSON layout change (tmux >= 3.8 new-layouts):
+    v2_layout = (
+        '{"V":2,"L":{"t":"h","w":30,"h":6,"x":0,"y":0,"c":['
+        '{"t":"p","w":14,"h":6,"x":0,"y":0,"i":0,"I":"%0"},'
+        '{"t":"p","w":15,"h":6,"x":15,"y":0,"a":true,"i":1,"I":"%1"}]}}'
+    )
+    sync.handle_event(
+        TmuxLayoutChange(window_id="@1", layout=v2_layout, visible_layout=v2_layout)
+    )
+    assert (live_term.rows, live_term.cols) == (6, 15)
+
+    # Flow-control %pause -> %continue resyncs while preserving live_term identity:
+    tok_before = live_term.sync_token()
+    sync.handle_event(TmuxPause(pane_id="%1"))
+    assert sync.phase == TmuxAttachPhase.PAUSED
+    resync_cmd1 = sync.handle_event(TmuxContinue(pane_id="%1"))
+    assert resync_cmd1 is not None and sync.phase == TmuxAttachPhase.PAUSING
+    marker2 = resync_cmd1.rsplit("'", 2)[1].encode("ascii")
+    resync_cmd2 = sync.handle_event(
+        TmuxCommandBlock(timestamp=2, command_number=20, flags=1, lines=(marker2,))
+    )
+    assert resync_cmd2 is not None and sync.phase == TmuxAttachPhase.CAPTURING
+    nonce2 = resync_cmd2.split(":PRE:", 1)[0].rsplit("'", 1)[1]
+    pre2 = (
+        "12\t3\t6\t0\t1\t0\t4294967295\t4294967295\t0\t2\t"
+        "0\t0\t1\t0\t0\t0\t0\t0\t0\t\t\t0\t200\t0\t9\t"
+        "underline\t0\t0\tVT10x\t/tmp\tt2"
+    )
+    blocks2 = [
+        [f"{nonce2}:PRE:{pre2}".encode()],
+        [f"{nonce2}:CAPTURE".encode()],
+        [b"- RESYNC", b"- ROW2", b"- "],
+        [f"{nonce2}:SAVED".encode()],
+        [b""],
+        [f"{nonce2}:POST:{pre2}".encode()],
+        [b"!"],
+        [],
+    ]
+    for i, lines_b in enumerate(blocks2, start=21):
+        sync.handle_event(
+            TmuxCommandBlock(
+                timestamp=2,
+                command_number=i,
+                flags=1,
+                lines=tuple(lines_b),
+            )
+        )
+    assert sync.phase == TmuxAttachPhase.LIVE
+    assert sync.terminal is live_term
+    assert sync.capture_result is not None and sync.capture_result.terminal is live_term
+    assert (live_term.rows, live_term.cols) == (3, 12)
+    assert live_term.lines == ("RESYNC!", "ROW2", "")
+    assert live_term.cursor.shape == CursorShape.UNDERLINE
+    delta = live_term.changes_since(tok_before)
+    assert delta.full_resync is True
+    assert delta.resync_reason == ResyncReason.EPOCH_CHANGED
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux binary not installed")
+def test_live_tmux_capture_and_control_checkpoint_agreement() -> None:
+    """Live ``capture-pane`` and ``TmuxPaneSync`` agree across resize and resync."""
+    from libvt.contrib.tmux import (
+        TmuxAttachPhase,
+        TmuxControlParser,
+        TmuxPaneSync,
+    )
+
+    sock = f"libvt-test-{zlib.crc32(b'tmux-checkpoints')}"
+    proc: subprocess.Popen[bytes] | None = None
+    try:
+        ver_out = subprocess.run(
+            ["tmux", "-V"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        subprocess.run(
+            [
+                "tmux",
+                "-L",
+                sock,
+                "-f",
+                "/dev/null",
+                "new-session",
+                "-d",
+                "-x",
+                "14",
+                "-y",
+                "3",
+                "sh",
+                "-c",
+                "printf 'H0\\r\\n\\033[32mCK1\\033[0m'; sleep 30",
+            ],
+            check=True,
+        )
+        for _ in range(100):
+            chk = subprocess.run(
+                ["tmux", "-L", sock, "capture-pane", "-p"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            if "CK1" in chk.stdout:
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail("timed out waiting for CK1")
+
+        proc = subprocess.Popen(
+            ["tmux", "-L", sock, "-C", "attach-session"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+        cc_parser = TmuxControlParser()
+        sync = TmuxPaneSync("%0", tmux_version=ver_out)
+        proc.stdin.write(sync.begin_attach().encode("ascii") + b"\n")
+        proc.stdin.flush()
+
+        def _pump_until(pred: object, timeout: float = 3.0) -> None:
+            assert (
+                proc is not None and proc.stdin is not None and proc.stdout is not None
+            )
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                line = proc.stdout.readline()
+                if not line:
+                    break
+                for ev in cc_parser.feed(line):
+                    nxt = sync.handle_event(ev)
+                    if nxt is not None:
+                        proc.stdin.write(nxt.encode("ascii") + b"\n")
+                        proc.stdin.flush()
+                if callable(pred) and pred():
+                    return
+            pytest.fail("timed out waiting for tmux -C checkpoint")
+
+        _pump_until(lambda: sync.phase == TmuxAttachPhase.LIVE)
+        assert sync.terminal is not None
+        orig_term = sync.terminal
+
+        # Checkpoint 1: compare live-attached terminal against fresh capture bundle.
+        cap_cmd = build_tmux_capture_command("%0", tmux_version=ver_out)
+        cap1 = cap_cmd.parse(
+            subprocess.run(
+                ["tmux", "-L", sock, *cap_cmd.argv],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+        )
+        assert sync.terminal.display_lines == cap1.snapshot.display_lines
+        assert sync.terminal.cursor.row == cap1.snapshot.cursor.row
+        assert sync.terminal.cursor.col == cap1.snapshot.cursor.col
+
+        # Checkpoint 2: resize window via control client and resync in place.
+        proc.stdin.write(b"resize-window -t @0 -x 18 -y 4\n")
+        proc.stdin.flush()
+        _pump_until(
+            lambda: (
+                sync.terminal is not None
+                and (sync.terminal.rows, sync.terminal.cols) == (4, 18)
+            )
+        )
+
+        subprocess.run(
+            [
+                "tmux",
+                "-L",
+                sock,
+                "run-shell",
+                "-t",
+                "%0",
+                "true",
+            ],
+            check=True,
+        )
+        # Explicit resync preserves Terminal identity and zero passive query replies:
+        sync.terminal.feed(b"\x1b[6n\x1b[c")
+        assert sync.terminal.drain_replies() == b""
+        proc.stdin.write(sync.resync().encode("ascii") + b"\n")
+        proc.stdin.flush()
+        _pump_until(lambda: sync.phase == TmuxAttachPhase.LIVE)
+        assert sync.terminal is orig_term
+
+        cap2 = cap_cmd.parse(
+            subprocess.run(
+                ["tmux", "-L", sock, *cap_cmd.argv],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+        )
+        assert sync.terminal.display_lines == cap2.snapshot.display_lines
+        assert (sync.terminal.rows, sync.terminal.cols) == (
+            cap2.snapshot.rows,
+            cap2.snapshot.cols,
+        )
         assert sync.terminal.drain_replies() == b""
     finally:
         if proc is not None:
