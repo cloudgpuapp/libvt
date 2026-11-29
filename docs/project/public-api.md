@@ -32,6 +32,8 @@ Import specialized types and helpers from their owning submodules:
   assertions
 - {mod}`libvt.contrib.tmux` — decoupled `tmux` inner-pane profiles,
   `capture-pane` decoders, and `-C` / `-CC` control-mode parser and pane sync
+- {mod}`libvt.contrib.syrupy` — optional `syrupy` boxed VT and `SGR` `.ambr`
+  snapshot serializer, `VtSnapshotExtension`, and `vt_screen` wrapper
 
 ## What Is Internal
 

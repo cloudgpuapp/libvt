@@ -72,6 +72,13 @@ Decoupled `tmux_profile`, `decode_tmux_capture`, `TmuxControlParser`, and
 `TmuxPaneSync` submodules.
 :::
 
+:::{grid-item-card} `libvt.contrib.syrupy`
+:link: contrib_syrupy
+:link-type: doc
+Optional `syrupy` `VtSnapshotExtension`, `vt_screen`, and escape-free boxed VT
+and `SGR` `.ambr` serialization.
+:::
+
 ::::
 
 ## Policy and Guarantees
@@ -117,6 +124,7 @@ input
 codec
 graphics
 contrib_tmux
+contrib_syrupy
 aio
 testing
 pytest_plugin
