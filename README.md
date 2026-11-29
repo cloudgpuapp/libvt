@@ -25,27 +25,45 @@ Install with `pip`:
 $ pip install "libvt>=0.0.1a3,<0.1"
 ```
 
+Optional test extras add `vt_*` [pytest fixtures][pytest_plugin] (`libvt[pytest]`)
+or boxed `.ambr` and `SGR` snapshot testing with [syrupy][contrib_syrupy]
+(`libvt[syrupy]`):
+
+```console
+$ uv add --dev "libvt[syrupy]>=0.0.1a3,<0.1"
+```
+
 `libvt` is in pre-alpha (`0.0.1a3`). Minor and `0.0.x` releases may include
 breaking API changes; pin `libvt>=0.0.1a3,<0.1` while the package is pre-1.0.
 
 ## Quickstart
 
-Each call to [`feed()`][feed] updates the terminal's screen. Read the resulting
-text, cells, and cursor position:
+### Feed bytes and inspect immutable snapshots
+
+Each call to [`feed()`][feed] updates the screen. Read live text and cursor
+coordinates directly, or capture an immutable [`Snapshot`][committed] that holds
+the last completed frame during `?2026` synchronized redraws and pages backward
+through scrollback with [`viewport()`][viewport]:
 
 ```python
 >>> import libvt
 >>> term = libvt.Terminal(rows=2, cols=20)
->>> term.feed(b"Loading 10%")
->>> term.feed(b"\r\x1b[2KLoading 20%")
->>> term.text
-'Loading 20%'
->>> term.cursor.row, term.cursor.col
-(0, 11)
+>>> term.feed(b"booting\r\nLoading 10%")
+>>> term.feed(b"\r\x1b[2KLoading 20%\r\ndone")
+>>> snap = term.committed
+>>> snap.lines
+('Loading 20%', 'done')
+>>> snap.viewport(offset=1).lines
+('booting', 'Loading 20%')
+>>> snap.cursor.row, snap.cursor.col
+(1, 4)
 ```
 
-[`assert_screen_box()`][assert_screen_box] checks screen contents,
-wide-character column alignment, and cursor coordinates in tests:
+### Assert screen boxes inline
+
+Most unit tests can stop at [`assert_screen_box()`][assert_screen_box], which
+checks visible text, wide-character column alignment, and cursor coordinates
+inline without extra dependencies or snapshot files:
 
 ```python
 >>> from libvt.testing import assert_screen_box
@@ -63,6 +81,44 @@ wide-character column alignment, and cursor coordinates in tests:
 ... )
 ```
 
+### Snapshot multi-row TUIs and `SGR` styles with `syrupy`
+
+Reach for [`libvt.contrib.syrupy`][contrib_syrupy] (`libvt[syrupy]`) when a TUI,
+progress panel, or `tmux` layout spans many styled rows or dynamic IDs.
+[`vt_screen()`][vt_screen] and [`serialize_vt_snapshot()`][serialize_vt_snapshot]
+emit escape-free `.ambr` boxes with run-length `styles:` spans while absorbing
+regex scrubber width changes inside `│` borders:
+
+```python
+>>> from libvt.contrib.syrupy import serialize_vt_snapshot, vt_screen
+>>> ui = libvt.Terminal(rows=3, cols=22)
+>>> ui.feed(
+...     b"\x1b[?1049h\x1b[H"
+...     b"\xe2\x94\x8c\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
+...     b"\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
+...     b"\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
+...     b"\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
+...     b"\xe2\x94\x80\xe2\x94\x90\r\n"
+...     b"\xe2\x94\x82 \x1b[1;32mREADY\x1b[0m  pid=48210   \xe2\x94\x82\r\n"
+...     b"\xe2\x94\x94\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
+...     b"\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
+...     b"\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
+...     b"\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
+...     b"\xe2\x94\x80\xe2\x94\x98"
+... )
+>>> print(serialize_vt_snapshot(vt_screen(ui, scrubbers=[(r"pid=\d+", "pid=<PID>")])))
+size=22x3 cursor=(2,21,vis=True) alt=True modes=[]
+┌──────────────────────┐
+│┌────────────────────┐│
+││ READY  pid=<PID>   ││
+│└────────────────────┘│
+└──────────────────────┘
+styles:
+  r1[2..7]: bold fg=green
+```
+
+### Render, strip, and explain VT byte streams
+
 [`render()`][render] returns screen text after processing terminal output.
 [`strip()`][strip] removes control sequences without applying cursor movements.
 [`explain()`][explain] identifies the sequences in a byte stream:
@@ -79,8 +135,8 @@ wide-character column alignment, and cursor coordinates in tests:
 
 ## Features
 
-- Check screen contents and cursor positions in tests, with expected and actual
-  screens shown on failure.
+- Check screen contents and cursor positions inline or with `.ambr` `SGR`
+  snapshots, showing expected and actual screens on failure.
 - Handle wide characters and emoji sequences using Unicode 17 width and
   grapheme rules.
 - Keep scrollback and reflow wrapped lines when the primary screen is resized.
@@ -99,7 +155,13 @@ guides and API reference are at [libvt.git-pull.com](https://libvt.git-pull.com/
 MIT License. See [LICENSE](LICENSE).
 
 [feed]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.Terminal.feed
+[committed]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.Terminal.committed
+[viewport]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.Snapshot.viewport
 [assert_screen_box]: https://libvt.git-pull.com/api/testing/#libvt.testing.assert_screen_box
+[contrib_syrupy]: https://libvt.git-pull.com/api/contrib_syrupy/
+[pytest_plugin]: https://libvt.git-pull.com/api/pytest_plugin/
+[vt_screen]: https://libvt.git-pull.com/api/contrib_syrupy/#libvt.contrib.syrupy.vt_screen
+[serialize_vt_snapshot]: https://libvt.git-pull.com/api/contrib_syrupy/#libvt.contrib.syrupy.serialize_vt_snapshot
 [render]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.render
 [strip]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.strip
 [explain]: https://libvt.git-pull.com/api/codec/#libvt.codec.explain

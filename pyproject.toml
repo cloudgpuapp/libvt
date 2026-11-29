@@ -30,6 +30,15 @@ keywords = ["vt", "vt100", "vt500", "ansi", "terminal", "emulator", "tmux", "pyt
 readme = "README.md"
 dependencies = []
 
+[project.optional-dependencies]
+pytest = [
+  "pytest>=8.0",
+]
+syrupy = [
+  "pytest>=8.0",
+  "syrupy>=7.0.3",
+]
+
 [project.urls]
 "Bug Tracker" = "https://github.com/tmux-python/libvt/issues"
 Documentation = "https://libvt.git-pull.com"
@@ -53,6 +62,7 @@ dev = [
   "pytest-rerunfailures>=16.2",
   "pytest-watcher",
   "pytest-xdist>=3.8.0",
+  "syrupy>=7.0.3",
   # Coverage
   "coverage",
   "pytest-cov",
@@ -78,6 +88,7 @@ testing = [
   "pytest-rerunfailures>=16.2",
   "pytest-watcher",
   "pytest-xdist>=3.8.0",
+  "syrupy>=7.0.3",
 ]
 coverage = [
   "coverage",

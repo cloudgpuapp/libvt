@@ -6,6 +6,23 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### What's new
+
+#### `libvt.contrib.syrupy`: Boxed VT and `SGR` snapshots (#66)
+
+Install `libvt[syrupy]` (or `libvt[pytest]` for `pytest`-only helpers) while
+keeping core `libvt` runtime `dependencies` empty.
+{class}`~libvt.contrib.syrupy.VtSnapshotExtension`,
+{func}`~libvt.contrib.syrupy.serialize_vt_snapshot`, and
+{func}`~libvt.contrib.syrupy.vt_screen` serialize terminal screens, snapshots,
+`tmux` captures, and duck-typed pane objects into escape-free Unicode viewport
+boxes with run-length `styles:` spans, regime-aware regex scrubbing, and TTY or
+ASCII-caret failure diffs via
+{func}`~libvt.contrib.syrupy.format_vt_diff_lines`. See
+{ref}`topics-testing-and-snapshots` for details. (#66)
+
+### Development
+
 CI runs ty on the terminal package, test suite and development scripts at the supported Python targets. ([#70](https://github.com/tmux-python/libvt/pull/70))
 
 ## libvt 0.0.1a3 (2026-11-29)
