@@ -16,8 +16,10 @@ from libvt.config import (
     UnicodeBehavior,
 )
 
+_TMUX_MASTER_RE = re.compile(r"^\s*(?:tmux\s+)?master\s*\Z", re.ASCII)
 _TMUX_VERSION_RE = re.compile(
-    r"^\s*(?:tmux\s+)?(?:next-)?([0-9]{1,3})\.([0-9]{1,3})(?:[a-z]|-rc[0-9]{0,3})?\s*\Z",
+    r"^\s*(?:tmux\s+)?(?:next-)?([0-9]{1,3})\.([0-9]{1,3})"
+    r"(?:[a-z]|-[A-Za-z0-9._-]+)?\s*\Z",
     re.ASCII,
 )
 
@@ -70,6 +72,8 @@ def parse_tmux_version(version: tuple[int, int] | str) -> tuple[int, int]:
     if not isinstance(version, str):
         msg = f"invalid tmux version type {type(version).__name__}"
         raise TypeError(msg)
+    if _TMUX_MASTER_RE.match(version) is not None:
+        return (3, 9)
     m = _TMUX_VERSION_RE.match(version)
     if m is None:
         msg = (
@@ -164,9 +168,9 @@ def tmux_profile(
             xtsave_enabled=False,
             separate_alt_save_cursor=True,
             ris_alt_screen=RisAltScreenBehavior.KEEP_ACTIVE_SCREEN,
-            deccolm=DeccolmBehavior.CLEAR_ONLY,
             allow_esc_k_title=True,
             sixel_erase_policy="cell_mask" if at_least_3_9 else "whole_image",
+            deccolm=DeccolmBehavior.CLEAR_ONLY,
         ),
         input=InputBehavior(
             kitty_keyboard_enabled=False,

@@ -7,7 +7,7 @@ import contextlib
 import enum
 import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from libvt._grid import WidthRole, _Row, raw_width_bits
 from libvt.config import (
@@ -24,7 +24,7 @@ from libvt.contrib.tmux.profile import (
 from libvt.events import PromptKind, PromptZone
 from libvt.modes import DEC_PRIVATE_MASK, Mode
 from libvt.parser import CsiParams, Parser, _parse_ascii_int, _parse_ascii_uint
-from libvt.screen import Screen, ScrollRegion
+from libvt.screen import CursorShape, Screen, ScrollRegion
 from libvt.style import DEFAULT_STYLE
 from libvt.terminal import Snapshot, Terminal
 
@@ -41,6 +41,7 @@ TMUX_METADATA_FORMAT: str = (
     "#{mouse_all_flag}\t#{mouse_sgr_flag}\t#{pane_private_modes}\t"
     "#{pane_tabs}\t#{history_size}\t#{history_limit}\t"
     "#{synchronized_output_flag}\t#{pane_output_generation}\t"
+    "#{cursor_shape}\t#{cursor_blinking}\t#{keypad_flag}\t#{pane_key_mode}\t"
     "#{pane_current_path}\t#{pane_title}"
 )
 
@@ -64,7 +65,7 @@ _BASE_UNEXPOSED_FIELDS: frozenset[str] = frozenset(
 
 
 class TmuxLineFlags(enum.IntFlag):
-    """Per-line flags emitted by ``tmux capture-pane -F`` (``tmux >= 3.8``)."""
+    """Per-line flags emitted by ``tmux capture-pane -F`` (``tmux >= 3.7``)."""
 
     #: No per-line flags set (``-``).
     NONE = 0
@@ -237,6 +238,16 @@ class TmuxPaneMetadata:
         (``#{synchronized_output_flag}``).
     output_generation : int | None
         ``#{pane_output_generation}`` counter on ``tmux >= 3.8``, else ``None``.
+    cursor_shape : CursorShape | None
+        ``DECSCUSR`` cursor shape from ``#{cursor_shape}`` (``None`` when
+        unexposed by ``tmux``).
+    cursor_blinking : bool | None
+        Cursor blink flag from ``#{cursor_blinking}`` (``None`` when unexposed).
+    keypad_flag : bool
+        ``DECKPAM`` application keypad mode (``#{keypad_flag}``).
+    modify_other_keys : int
+        ``XTMODKEYS`` ``modifyOtherKeys`` level ``0``..``2`` mapped from
+        ``#{pane_key_mode}`` (``"VT10x"``, ``"Ext 1"``, ``"Ext 2"``).
     cwd : str
         ``#{pane_current_path}``, if available.
     title : str
@@ -269,6 +280,10 @@ class TmuxPaneMetadata:
     history_limit: int = 2_000
     synchronized: bool = False
     output_generation: int | None = None
+    cursor_shape: CursorShape | None = None
+    cursor_blinking: bool | None = None
+    keypad_flag: bool = False
+    modify_other_keys: int = 0
     cwd: str = ""
     title: str = ""
 
@@ -320,11 +335,48 @@ class TmuxPaneMetadata:
         (80, 24, 3, 1)
         """
         cleaned = line.rstrip("\r\n")
-        parts = cleaned.split("\t", 26)
-        if len(parts) < 27:
-            parts.extend([""] * (27 - len(parts)))
+        cursor_shape_raw = ""
+        cursor_blink_raw = ""
+        keypad_raw = ""
+        key_mode_raw = ""
+        if cleaned.count("\t") >= 30:
+            cand = cleaned.split("\t", 30)
+            if cand[25].strip() in ("", "default", "block", "underline", "bar"):
+                parts = cand
+                cursor_shape_raw = parts[25].strip()
+                cursor_blink_raw = parts[26].strip()
+                keypad_raw = parts[27]
+                key_mode_raw = parts[28].strip()
+                cwd_val = parts[29]
+                title_val = parts[30]
+            else:
+                parts = cleaned.split("\t", 26)
+                cwd_val = parts[25]
+                title_val = parts[26]
+        else:
+            parts = cleaned.split("\t", 26)
+            if len(parts) < 27:
+                parts.extend([""] * (27 - len(parts)))
+            cwd_val = parts[25]
+            title_val = parts[26]
         cols = min(_TMUX_MAX_DIM, max(1, _opt_int(parts[0], 80)))
         rows = min(_TMUX_MAX_DIM, max(1, _opt_int(parts[1], 24)))
+
+        c_shape: CursorShape | None = None
+        if cursor_shape_raw in ("block", "default"):
+            c_shape = CursorShape.BLOCK
+        elif cursor_shape_raw == "underline":
+            c_shape = CursorShape.UNDERLINE
+        elif cursor_shape_raw == "bar":
+            c_shape = CursorShape.BAR
+
+        c_blink: bool | None = None
+        if cursor_blink_raw in ("0", "1"):
+            c_blink = cursor_blink_raw == "1"
+
+        mod_keys = (
+            2 if key_mode_raw == "Ext 2" else (1 if key_mode_raw == "Ext 1" else 0)
+        )
 
         priv_raw = parts[19].strip()
         priv_modes: set[int] = set()
@@ -380,8 +432,12 @@ class TmuxPaneMetadata:
             history_limit=max(0, min(_TMUX_MAX_HISTORY, _opt_int(parts[22], 2_000))),
             synchronized=_opt_bool(parts[23]) or (2026 in priv_modes),
             output_generation=out_gen,
-            cwd=parts[25],
-            title=parts[26],
+            cursor_shape=c_shape,
+            cursor_blinking=c_blink,
+            keypad_flag=_opt_bool(keypad_raw),
+            modify_other_keys=mod_keys,
+            cwd=cwd_val,
+            title=title_val,
         )
 
 
@@ -428,12 +484,18 @@ class TmuxCaptureResult:
     line_flags : tuple[TmuxLineFlags, ...]
         Per-line flags across ``history + viewport`` (all ``NONE`` when
         ``flagged=False``).
+    metadata : TmuxPaneMetadata
+        Parsed pre-capture pane metadata applied during reconstruction.
+    post_metadata : TmuxPaneMetadata | None
+        Optional post-capture pane metadata sample when bracketed.
     """
 
     terminal: Terminal
     snapshot: Snapshot
     completeness: CaptureCompleteness
     line_flags: tuple[TmuxLineFlags, ...]
+    metadata: TmuxPaneMetadata = field(default_factory=TmuxPaneMetadata)
+    post_metadata: TmuxPaneMetadata | None = None
 
 
 def _rewrite_tmux_overline_sgr(params: CsiParams) -> CsiParams:
@@ -1040,6 +1102,18 @@ def _populate_screen_from_lines(
     return tuple(flags_list), exact_wraps, zones, saw_tab
 
 
+def _validate_history_lines(history_lines: int | None) -> int | None:
+    if history_lines is None:
+        return None
+    if isinstance(history_lines, bool) or not isinstance(history_lines, int):
+        msg = f"history_lines must be int or None, got {type(history_lines).__name__}"
+        raise TypeError(msg)
+    if history_lines < 0:
+        msg = f"history_lines must be >= 0, got {history_lines}"
+        raise ValueError(msg)
+    return min(_TMUX_MAX_HISTORY, history_lines)
+
+
 def decode_tmux_capture(
     captured: CaptureInput,
     *,
@@ -1047,6 +1121,7 @@ def decode_tmux_capture(
     rows: int = 24,
     cols: int = 80,
     scrollback: int | None = None,
+    history_lines: int | None = None,
     flagged: bool = False,
     trim_trailing: bool = False,
     joined_capture: CaptureInput | None = None,
@@ -1088,6 +1163,10 @@ def decode_tmux_capture(
     scrollback : int | None
         Explicit scrollback line cap; when ``None``, defaults to
         ``metadata.history_limit`` if *metadata* is provided, else ``2000``.
+    history_lines : int | None
+        Maximum scrollback lines requested via ``capture-pane -S`` (``None``
+        for full history ``-S -``, ``0`` for viewport-only ``-S 0``, or ``N``
+        for ``-S -N``).
     flagged : bool
         ``True`` when *captured* includes ``capture-pane -F`` line prefixes.
     trim_trailing : bool
@@ -1139,6 +1218,7 @@ def decode_tmux_capture(
     >>> res.snapshot.lines
     ('ready', 'done')
     """
+    eff_hist_req = _validate_history_lines(history_lines)
     fallback_sb = 2_000 if scrollback is None else scrollback
     if isinstance(metadata, str):
         meta = TmuxPaneMetadata.from_format_line(metadata)
@@ -1181,14 +1261,19 @@ def decode_tmux_capture(
 
     raw_lines = _split_capture_lines(captured)
     stripped_trailing = 0
+    expected_hist = (
+        meta.history_size
+        if eff_hist_req is None
+        else min(meta.history_size, eff_hist_req)
+    )
     if (
         metadata is not None
         and not flagged
-        and meta.history_size > 0
-        and len(raw_lines) >= meta.history_size
-        and len(raw_lines) < meta.history_size + eff_rows
+        and expected_hist > 0
+        and len(raw_lines) >= expected_hist
+        and len(raw_lines) < expected_hist + eff_rows
     ):
-        stripped_trailing = meta.history_size + eff_rows - len(raw_lines)
+        stripped_trailing = expected_hist + eff_rows - len(raw_lines)
         raw_lines.extend([""] * stripped_trailing)
     saw_tabs = False
     if meta.alternate_on:
@@ -1333,6 +1418,26 @@ def decode_tmux_capture(
         for z in zones:
             term._prompt_zones.append(z)
 
+    if (
+        metadata is not None
+        and meta.history_size > term.screens.primary._scrolled_total
+    ):
+        offset_delta = meta.history_size - term.screens.primary._scrolled_total
+        term.screens.primary._scrolled_total += offset_delta
+        term.screens.primary._evicted_total += offset_delta
+        if term._prompt_zones:
+            shifted = [
+                PromptZone(
+                    kind=z.kind,
+                    abs_row=z.abs_row + offset_delta,
+                    col=z.col,
+                    exit_code=z.exit_code,
+                )
+                for z in term._prompt_zones
+            ]
+            term._prompt_zones.clear()
+            term._prompt_zones.extend(shifted)
+
     active = term.screens.active
     sr_top = max(0, min(eff_rows - 1, meta.scroll_region_upper))
     sr_bot_raw = (
@@ -1351,6 +1456,7 @@ def decode_tmux_capture(
     term.modes.set_mode(Mode.DECOM, enabled=meta.origin_flag)
     term.modes.set_mode(Mode.DECTCEM, enabled=meta.cursor_visible)
     term.modes.set_mode(Mode.DECCKM, enabled=meta.keypad_cursor_flag)
+    term.modes.set_mode(Mode.APPLICATION_KEYPAD, enabled=meta.keypad_flag)
     term.modes.set_mode(Mode.BRACKETED_PASTE, enabled=meta.bracketed_paste_flag)
     term.modes.set_mode(Mode.MOUSE_VT200, enabled=meta.mouse_standard_flag)
     term.modes.set_mode(Mode.MOUSE_BUTTON_EVENT, enabled=meta.mouse_button_flag)
@@ -1359,6 +1465,7 @@ def decode_tmux_capture(
     term.modes.set_mode(Mode.FOCUS_EVENT, enabled=meta.focus_events_flag)
     for priv_code in meta.private_modes:
         if 0 <= priv_code < DEC_PRIVATE_MASK and priv_code not in (
+            3,
             47,
             1047,
             1049,
@@ -1369,9 +1476,14 @@ def decode_tmux_capture(
                 term.modes.set_mode(Mode(raw_m), enabled=True)
 
     active._cur_visible = meta.cursor_visible
+    if meta.cursor_shape is not None:
+        active._cur_shape = meta.cursor_shape
+    if meta.cursor_blinking is not None:
+        active._cur_blinking = meta.cursor_blinking
     active._cur_row = meta.clamped_cursor_row
     active._cur_col = meta.clamped_cursor_col
     active._pending_wrap = meta.pending_wrap
+    active._modify_other_keys = meta.modify_other_keys
 
     term._g_sets = ["B", profile.screen.default_g1_charset, "B", "B"]
     term._gl = 0
@@ -1397,6 +1509,8 @@ def decode_tmux_capture(
 
     uncalibrated_tabs = saw_tabs and meta.pane_tabs is None
     unexposed = set(_BASE_UNEXPOSED_FIELDS)
+    if meta.cursor_shape is not None:
+        unexposed.discard("cursor_shape")
     if uncalibrated_tabs:
         unexposed.add("pane_tabs")
     if not exact_wraps:
@@ -1427,6 +1541,8 @@ def decode_tmux_capture(
         snapshot=term.snapshot(),
         completeness=completeness,
         line_flags=line_flags,
+        metadata=meta,
+        post_metadata=post_meta,
     )
 
 
@@ -1444,14 +1560,17 @@ class TmuxCaptureCommand:
     nonce : str
         Boundary sentinel token bracketing each output section.
     flagged : bool
-        ``True`` when ``capture-pane -F`` is included (``tmux >= 3.8``).
+        ``True`` when ``capture-pane -F`` is included (``tmux >= 3.7``).
     trim_trailing : bool
         ``True`` when ``capture-pane -T`` is included (``tmux >= 3.4``).
     has_joined : bool
         ``True`` when companion ``capture-pane -J`` sections are included
-        (``tmux < 3.8``).
+        (``tmux < 3.7``).
     include_saved_primary : bool
         ``True`` when ``capture-pane -a -q`` sections are included.
+    history_lines : int | None
+        Requested scrollback bound (``None`` for full history, ``0`` for
+        viewport-only, or ``N`` for ``-S -N``).
     """
 
     argv: tuple[str, ...]
@@ -1460,6 +1579,7 @@ class TmuxCaptureCommand:
     trim_trailing: bool
     has_joined: bool
     include_saved_primary: bool
+    history_lines: int | None = None
 
     def parse(
         self,
@@ -1596,6 +1716,7 @@ class TmuxCaptureCommand:
             metadata=pre_meta,
             post_metadata=post_meta,
             scrollback=scrollback,
+            history_lines=self.history_lines,
             flagged=self.flagged,
             trim_trailing=self.trim_trailing,
             joined_capture=joined_lines,
@@ -1626,13 +1747,14 @@ def build_tmux_capture_command(
     *,
     tmux_version: tuple[int, int] | str = "3.8a",
     include_saved_primary: bool = True,
+    history_lines: int | None = None,
     nonce: str | None = None,
 ) -> TmuxCaptureCommand:
     r"""Build a single-invocation ``tmux`` command chaining metadata and capture.
 
     Chains ``display-message`` and ``capture-pane -S - -E - -e -p -N -T -F`` on
-    ``tmux >= 3.8`` (falling back to ``-e -p -N -T`` + ``-e -p -J`` on
-    ``3.4``-``3.7`` and ``-e -p -N`` + ``-e -p -J`` on ``3.3a``) inside one
+    ``tmux >= 3.7`` (falling back to ``-e -p -N -T`` + ``-e -p -J`` on
+    ``3.4``-``3.6`` and ``-e -p -N`` + ``-e -p -J`` on ``3.3a``) inside one
     atomic ``tmux`` command-queue batch so pane output cannot drift between
     commands and trailing blank viewport rows are preserved ahead of the
     closing ``POST`` footer.
@@ -1644,10 +1766,14 @@ def build_tmux_capture_command(
         omitted so ``tmux`` targets the current pane.
     tmux_version : tuple[int, int] | str
         Target ``tmux`` version as ``(major, minor)`` or ``tmux -V`` string
-        (e.g. ``"3.8a"``, ``"3.6"``, ``"3.3a"``).
+        (e.g. ``"3.8a"``, ``"3.7"``, ``"3.6"``, ``"3.3a"``).
     include_saved_primary : bool
         Include ``capture-pane -a -q`` sections to restore backgrounded primary
         history when ``alternate_on`` is active.
+    history_lines : int | None
+        Maximum scrollback lines to capture above the viewport (``None`` for
+        ``-S -`` full history, ``0`` for ``-S 0`` viewport-only, or ``N > 0``
+        for ``-S -N``).
     nonce : str | None
         Explicit ASCII boundary token matching ``[0-9A-Za-z_-]{8,128}``;
         generated via :func:`secrets.token_hex` when ``None``.
@@ -1660,8 +1786,10 @@ def build_tmux_capture_command(
 
     Raises
     ------
+    TypeError
+        If *history_lines* is not an ``int`` or ``None``.
     ValueError
-        If *target*, *tmux_version*, or *nonce* is invalid.
+        If *target*, *tmux_version*, *history_lines*, or *nonce* is invalid.
 
     References
     ----------
@@ -1680,6 +1808,7 @@ def build_tmux_capture_command(
     ):
         msg = f"invalid tmux target {target[:64]!r}"
         raise ValueError(msg)
+    eff_hist = _validate_history_lines(history_lines)
     eff_nonce = f"__LIBVT_CAP_{secrets.token_hex(16)}__" if nonce is None else nonce
     if _NONCE_RE.match(eff_nonce) is None:
         msg = (
@@ -1689,20 +1818,21 @@ def build_tmux_capture_command(
         raise ValueError(msg)
 
     ver = parse_tmux_version(tmux_version)
-    flagged = ver >= (3, 8)
+    flagged = ver >= (3, 7)
     trim_trailing = ver >= (3, 4)
     has_joined = not flagged
     t_args: tuple[str, ...] = (
         ("-t", _escape_tmux_arg(target)) if target is not None else ()
     )
+    start_arg = "-" if eff_hist is None else ("0" if eff_hist == 0 else f"-{eff_hist}")
 
-    cap_flags: list[str] = ["-S", "-", "-E", "-", "-e", "-p", "-N"]
+    cap_flags: list[str] = ["-S", start_arg, "-E", "-", "-e", "-p", "-N"]
     if trim_trailing:
         cap_flags.append("-T")
     if flagged:
         cap_flags.append("-F")
 
-    joined_flags = ["-S", "-", "-E", "-", "-e", "-p", "-J"]
+    joined_flags = ["-S", start_arg, "-E", "-", "-e", "-p", "-J"]
 
     argv: list[str] = [
         "display-message",
@@ -1781,6 +1911,7 @@ def build_tmux_capture_command(
         trim_trailing=trim_trailing,
         has_joined=has_joined,
         include_saved_primary=include_saved_primary,
+        history_lines=eff_hist,
     )
 
 

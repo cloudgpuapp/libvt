@@ -3,7 +3,9 @@ r"""``tmux -C`` / ``-CC`` byte-oriented control-mode parser and pane sync."""
 from __future__ import annotations
 
 import collections.abc
+import dataclasses
 import enum
+import json
 import os
 import re
 import typing as t
@@ -19,6 +21,119 @@ _PARTIAL_OCTAL_TAIL_RE = re.compile(rb"\\(?:[0-3][0-7]?)?\Z")
 _GUARD_LINE_RE = re.compile(rb"^%(begin|end|error) (-?[0-9]+) ([0-9]+) ([0-9]+)\Z")
 _DCS_CC_PREFIX = b"\x1bP1000p"
 _SAFE_TMUX_ARG_RE = re.compile(r"\A[A-Za-z0-9_./-]+\Z")
+_V1_PANE_CELL_RE = re.compile(
+    r"(?:^|[,\[{])([0-9]+)x([0-9]+),-?[0-9]+,-?[0-9]+,([0-9]+)(?=[,\]}]|\Z)",
+    re.ASCII,
+)
+_MAX_LAYOUT_DIM = 10_000
+
+
+def _search_v2_layout_node(node: object, pane_id: str) -> tuple[int, int] | None:
+    if isinstance(node, dict):
+        if node.get("t") == "p" and node.get("I") == pane_id:
+            w = node.get("w")
+            h = node.get("h")
+            if (
+                not isinstance(w, bool)
+                and not isinstance(h, bool)
+                and isinstance(w, int)
+                and isinstance(h, int)
+                and 1 <= w <= _MAX_LAYOUT_DIM
+                and 1 <= h <= _MAX_LAYOUT_DIM
+            ):
+                return (h, w)
+            return None
+        children = node.get("c")
+        if isinstance(children, list):
+            for child in children:
+                found = _search_v2_layout_node(child, pane_id)
+                if found is not None:
+                    return found
+        for sub_key in ("L", "F"):
+            sub = node.get(sub_key)
+            if sub is not None:
+                found = _search_v2_layout_node(sub, pane_id)
+                if found is not None:
+                    return found
+    elif isinstance(node, list):
+        for item in node:
+            found = _search_v2_layout_node(item, pane_id)
+            if found is not None:
+                return found
+    return None
+
+
+def _parse_layout_pane_size(layout: str, pane_id: str) -> tuple[int, int] | None:
+    """Extract ``(rows, cols)`` for *pane_id* from a V1 or V2 ``tmux`` layout."""
+    if not layout or not pane_id.startswith("%"):
+        return None
+    stripped = layout.strip()
+    if stripped.startswith("{"):
+        try:
+            doc = json.loads(stripped)
+        except ValueError:
+            return None
+        return _search_v2_layout_node(doc, pane_id)
+    target_num = pane_id[1:]
+    for match in _V1_PANE_CELL_RE.finditer(stripped):
+        if match.group(3) == target_num:
+            cols = int(match.group(1))
+            rows = int(match.group(2))
+            if 1 <= rows <= _MAX_LAYOUT_DIM and 1 <= cols <= _MAX_LAYOUT_DIM:
+                return (rows, cols)
+            return None
+    return None
+
+
+def _adopt_terminal_state(dst: Terminal, src: Terminal) -> None:
+    """Replace *dst* screen/mode/parser state from *src* in place and advance epoch."""
+    dst._screens = src._screens
+    dst._screens._on_mutate = dst._on_screen_mutate
+    dst._screens.primary._on_mutate = dst._on_screen_mutate
+    dst._screens.alternate._on_mutate = dst._on_screen_mutate
+    dst._modes._enabled = set(src._modes._enabled)
+    dst._parser = src._parser
+    dst._docs_utf8_active = src._docs_utf8_active
+    dst._saved_docs_charset = src._saved_docs_charset
+    dst._passthrough_parser = src._passthrough_parser
+    dst._style = src._style
+    dst._protected = src._protected
+    dst._hyperlink = src._hyperlink
+    dst._sync_pen_cache()
+    dst._g_sets = list(src._g_sets)
+    dst._gl = src._gl
+    dst._single_shift = src._single_shift
+    dst._saved_primary = src._saved_primary
+    dst._saved_alt = src._saved_alt
+    dst._saved_decsc = src._saved_decsc
+    dst._saved_private_modes = dict(src._saved_private_modes)
+    dst._has_alt_saved = src._has_alt_saved
+    dst._last_printed = src._last_printed
+    dst._last_printed_pos = src._last_printed_pos
+    dst._cluster_state = src._cluster_state
+    dst._cluster_len = src._cluster_len
+    dst._pending_prepend = src._pending_prepend
+    dst._title = src._title
+    dst._icon_title = src._icon_title
+    dst._window_name = src._window_name
+    dst._cwd = src._cwd
+    dst._cwd_uri = src._cwd_uri
+    dst._prompt_zones.clear()
+    dst._prompt_zones.extend(src._prompt_zones)
+    dst._last_prompt_osc_code = src._last_prompt_osc_code
+    dst._last_prompt_zone = src._last_prompt_zone
+    dst._sync_hold_pending = src._sync_hold_pending
+    dst._held_snapshot = None
+    dst._held_sync_token = None
+    if src.synchronized:
+        dst._sync_generation += 1
+    dst._cached_appearance = None
+    dst._appearance_revision += 1
+    dst._aux_revision += 1
+    dst._cached_snapshot = None
+    dst._epoch += 1
+    dst._generation += 1
+    dst._committed_generation += 1
 
 
 def _tmux_quote(arg: str) -> str:
@@ -689,6 +804,9 @@ class TmuxPaneSync:
         Target ``tmux`` version string or ``(major, minor)`` tuple.
     scrollback : int, default 2_000
         Scrollback capacity for the reconstructed :class:`~libvt.terminal.Terminal`.
+    history_lines : int | None, default None
+        Maximum scrollback lines requested on each capture/resync (``None`` for
+        full history, ``0`` for viewport-only, or ``N`` for ``-S -N``).
     profile : Profile | None, default None
         Optional inner-pane profile (defaults to ``tmux_profile(tmux_version)``).
     policy : Policy | None, default None
@@ -704,6 +822,8 @@ class TmuxPaneSync:
         Configured ``tmux`` version.
     scrollback : int
         Configured scrollback capacity in lines.
+    history_lines : int | None
+        Configured scrollback line bound for capture commands.
     capture_result : TmuxCaptureResult | None
         Completed baseline capture result once :attr:`phase` reaches ``LIVE``.
     terminal : Terminal | None
@@ -741,6 +861,7 @@ class TmuxPaneSync:
         "_policy",
         "_profile",
         "capture_result",
+        "history_lines",
         "pane_id",
         "scrollback",
         "terminal",
@@ -753,6 +874,7 @@ class TmuxPaneSync:
         *,
         tmux_version: tuple[int, int] | str = "3.8a",
         scrollback: int = 2_000,
+        history_lines: int | None = None,
         profile: Profile | None = None,
         policy: Policy | None = None,
         limits: Limits | None = None,
@@ -764,12 +886,23 @@ class TmuxPaneSync:
         ):
             msg = f"pane_id must be '%<ascii_digits>', got {pane_id!r}"
             raise ValueError(msg)
+        if history_lines is not None:
+            if isinstance(history_lines, bool) or not isinstance(history_lines, int):
+                msg = (
+                    "history_lines must be int or None, got "
+                    f"{type(history_lines).__name__}"
+                )
+                raise TypeError(msg)
+            if history_lines < 0:
+                msg = f"history_lines must be >= 0, got {history_lines}"
+                raise ValueError(msg)
         from libvt.contrib.tmux.profile import parse_tmux_version
 
         parse_tmux_version(tmux_version)
         self.pane_id = pane_id
         self.tmux_version = tmux_version
         self.scrollback = scrollback
+        self.history_lines = history_lines
         self._profile = profile
         self._policy = policy
         self._limits = limits
@@ -818,12 +951,29 @@ class TmuxPaneSync:
             f"display-message -p -t '{self.pane_id}' '{marker}'"
         )
 
+    def resync(self) -> str:
+        r"""Trigger an explicit two-phase resynchronization in place.
+
+        Re-runs the atomic pause barrier + ``capture-pane`` + ``-P -p -C`` +
+        ``continue`` sequence and updates any existing
+        :attr:`~libvt.contrib.tmux.control.TmuxPaneSync.terminal` in place
+        (incrementing its epoch so existing :class:`~libvt.terminal.SyncToken`
+        consumers receive :attr:`~libvt.terminal.ResyncReason.EPOCH_CHANGED`).
+
+        Returns
+        -------
+        str
+            ``;``-chained Phase 1 pause command line to send on ``tmux -C`` stdin.
+        """
+        return self.begin_attach()
+
     def _build_capture_batch(self) -> str:
         from libvt.contrib.tmux.capture import build_tmux_capture_command
 
         cap_cmd = build_tmux_capture_command(
             self.pane_id,
             tmux_version=self.tmux_version,
+            history_lines=self.history_lines,
         )
         self._capture_cmd_obj = cap_cmd
         subcmds: list[list[str]] = [[]]
@@ -888,7 +1038,21 @@ class TmuxPaneSync:
 
         if isinstance(event, TmuxContinue):
             if event.pane_id == self.pane_id and self._phase == TmuxAttachPhase.PAUSED:
-                self._phase = TmuxAttachPhase.LIVE
+                return self.resync()
+            return None
+
+        if isinstance(event, TmuxLayoutChange):
+            if self._phase == TmuxAttachPhase.LIVE and self.terminal is not None:
+                size = _parse_layout_pane_size(event.visible_layout, self.pane_id)
+                if size is None:
+                    size = _parse_layout_pane_size(event.layout, self.pane_id)
+                if size is not None:
+                    new_rows, new_cols = size
+                    if (new_rows, new_cols) != (
+                        self.terminal.rows,
+                        self.terminal.cols,
+                    ):
+                        self.terminal.resize(rows=new_rows, cols=new_cols)
             return None
 
         if not isinstance(event, TmuxCommandBlock) or event.flags != 1:
@@ -958,8 +1122,16 @@ class TmuxPaneSync:
                 pending_raw = unescape_tmux_control_output(b"".join(pend_block.lines))
                 if pending_raw:
                     res.terminal.feed(pending_raw)
+            if self.terminal is not None:
+                _adopt_terminal_state(self.terminal, res.terminal)
+                res = dataclasses.replace(
+                    res,
+                    terminal=self.terminal,
+                    snapshot=self.terminal.snapshot(),
+                )
+            else:
+                self.terminal = res.terminal
             self.capture_result = res
-            self.terminal = res.terminal
             self._collected_blocks.clear()
             self._expected_blocks = 0
             self._phase = TmuxAttachPhase.LIVE
