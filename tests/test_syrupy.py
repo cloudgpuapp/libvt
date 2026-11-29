@@ -40,6 +40,8 @@ def _child_env() -> dict[str, str]:
     if existing:
         paths.append(existing)
     env["PYTHONPATH"] = os.pathsep.join(paths)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     env.pop("NO_COLOR", None)
     env.pop("ANSI_COLORS_DISABLED", None)
     env.pop("CI", None)
@@ -86,6 +88,8 @@ def test_lazy_import_boundary_with_and_without_syrupy() -> None:
     repo_src = str(pathlib.Path(__file__).resolve().parents[1] / "src")
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     env["PYTHONPATH"] = repo_src
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
 
     with_syrupy = subprocess.run(
         [
@@ -101,6 +105,7 @@ def test_lazy_import_boundary_with_and_without_syrupy() -> None:
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     )
     assert with_syrupy.returncode == 0
@@ -123,6 +128,7 @@ def test_lazy_import_boundary_with_and_without_syrupy() -> None:
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     )
     assert without_syrupy.returncode == 0
@@ -367,6 +373,7 @@ def test_24_row_tui(local_vt_snapshot):
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert upd.returncode == 0, upd.stdout + upd.stderr
@@ -377,6 +384,7 @@ def test_24_row_tui(local_vt_snapshot):
         env=bad_env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert fail_default.returncode == 1
@@ -388,6 +396,7 @@ def test_24_row_tui(local_vt_snapshot):
         env=bad_env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert fail_vv.returncode == 1
@@ -497,6 +506,7 @@ def test_incremental_diff_and_single_capture(vt_terminal, s_vt):
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert upd.returncode == 0, upd.stdout + upd.stderr
@@ -505,6 +515,7 @@ def test_incremental_diff_and_single_capture(vt_terminal, s_vt):
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert ok.returncode == 0, ok.stdout + ok.stderr
