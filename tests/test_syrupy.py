@@ -251,6 +251,19 @@ def test_2d_alt_screen_tui_slack_absorption_preserves_borders() -> None:
     sb = serialize_vt_snapshot(t_pane_b, scrubbers=[(r"pid=\d+", "pid=<PID>")])
     assert sa == sb
 
+    t_unbordered_a = Terminal(rows=2, cols=26)
+    t_unbordered_a.feed(b"\x1b[?1049h\x1b[H\x1b[1;36m[API]\x1b[0m  PID=2215012")
+    t_unbordered_b = Terminal(rows=2, cols=26)
+    t_unbordered_b.feed(b"\x1b[?1049h\x1b[H\x1b[1;36m[API]\x1b[0m  PID=412")
+    s_unb_a = serialize_vt_snapshot(
+        t_unbordered_a, scrubbers=[(r"PID=\d+", "PID=<PID>")]
+    )
+    s_unb_b = serialize_vt_snapshot(
+        t_unbordered_b, scrubbers=[(r"PID=\d+", "PID=<PID>")]
+    )
+    assert s_unb_a == s_unb_b
+    assert "│[API]  PID=<PID>          │" in s_unb_a
+
 
 def test_configure_lru_cache_vt_screen_and_nested_containers() -> None:
     """``configure()``, ``vt_screen()``, ``Screen``, ``RegionView``, and containers."""

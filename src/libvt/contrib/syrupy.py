@@ -459,12 +459,17 @@ def _render_fixed_rows(
     mode_2027: bool,
     profile: Profile,
 ) -> tuple[str, list[str], int]:
+    from libvt.style import DEFAULT_STYLE
+
     border = "─" * cols_n
     box_lines = [f"┌{border}┐"]
     style_lines: list[str] = []
     out_col = cur_col
     for r, rv in enumerate(vp_rows):
         cells = _row_to_cells(rv, trim_trailing_unstyled=False)
+        rem = cols_n - _cells_width(cells, mode_2027=mode_2027, profile=profile)
+        if rem > 0:
+            cells.extend([_CellMeta(" ", DEFAULT_STYLE, None)] * rem)
         c_in = (
             _display_col_to_char_idx(
                 cells,
