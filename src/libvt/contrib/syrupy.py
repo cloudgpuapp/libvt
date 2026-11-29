@@ -25,25 +25,57 @@ if t.TYPE_CHECKING:
     from syrupy.extensions.amber import AmberSnapshotExtension
 
     from libvt.config import Profile
+    from libvt.contrib.tmux.capture import TmuxCaptureResult
     from libvt.modes import Mode
-    from libvt.screen import RowRun, RowView
+    from libvt.screen import RegionView, RowRun, RowView, Screen
     from libvt.style import Hyperlink, Style
+    from libvt.terminal import Snapshot, Terminal
+
+
+class _SupportsTerminal(t.Protocol):
+    @property
+    def terminal(self) -> Terminal: ...
+
+
+class _SupportsSnapshotProperty(t.Protocol):
+    @property
+    def snapshot(self) -> Snapshot: ...
+
+
+class _SupportsSnapshotMethod(t.Protocol):
+    def snapshot(self) -> Snapshot: ...
+
+
+class _SupportsCaptureVt(t.Protocol):
+    def capture_vt(self) -> TmuxCaptureResult: ...
+
 
 type ScrubberSpec = tuple[str | re.Pattern[str], str]
+type VtTarget = (
+    Terminal
+    | Snapshot
+    | Screen
+    | RegionView
+    | TmuxCaptureResult
+    | _SupportsTerminal
+    | _SupportsSnapshotProperty
+    | _SupportsSnapshotMethod
+    | _SupportsCaptureVt
+)
 
 
 @dataclass(frozen=True, slots=True)
 class VtScreenView:
-    """Configured VT snapshot wrapper for :class:`VtSnapshotExtension` serialization.
+    r"""Configured VT snapshot wrapper for :class:`VtSnapshotExtension` serialization.
 
     Attributes
     ----------
-    target : object
+    target : VtTarget
         :class:`~libvt.terminal.Terminal`, :class:`~libvt.terminal.Snapshot`,
         :class:`~libvt.screen.Screen`, :class:`~libvt.screen.RegionView`,
         :class:`~libvt.contrib.tmux.capture.TmuxCaptureResult`, or duck-typed
         pane handle exposing ``.terminal``, ``.snapshot()``, or ``.capture_vt()``.
-    diff : object | None
+    diff : VtTarget | VtScreenView | None
         Optional baseline terminal or snapshot target; when set, serialization
         emits only the compact contextual delta from *diff* to *target*.
     scrubbers : tuple[ScrubberSpec, ...]
@@ -58,10 +90,23 @@ class VtScreenView:
     include_cursor_shape : bool | None
         Override for ``shape=<CursorShape>`` in the cursor header tuple;
         ``None`` inherits the active extension's setting.
+
+    Examples
+    --------
+    >>> from libvt.contrib.syrupy import VtScreenView, serialize_vt_snapshot, vt_screen
+    >>> term = Terminal(rows=2, cols=14)
+    >>> term.feed(b"job=9482  OK")
+    >>> view = vt_screen(
+    ...     term, scrubbers=[(r"job=\d+", "job=<ID>")], include_styles=False
+    ... )
+    >>> isinstance(view, VtScreenView) and view.include_styles is False
+    True
+    >>> "│job=<ID>  OK  │" in serialize_vt_snapshot(view)
+    True
     """
 
-    target: object
-    diff: object | None = None
+    target: VtTarget
+    diff: VtTarget | VtScreenView | None = None
     scrubbers: tuple[ScrubberSpec, ...] = ()
     region: tuple[int, int, int, int] | None = None
     include_styles: bool | None = None
@@ -69,9 +114,9 @@ class VtScreenView:
 
 
 def vt_screen(
-    target: object,
+    target: VtTarget,
     *,
-    diff: object | None = None,
+    diff: VtTarget | VtScreenView | None = None,
     scrubbers: collections.abc.Sequence[ScrubberSpec] = (),
     region: tuple[int, int, int, int] | None = None,
     include_styles: bool | None = None,
@@ -81,9 +126,9 @@ def vt_screen(
 
     Parameters
     ----------
-    target : object
+    target : VtTarget
         Terminal, screen, snapshot, capture result, or duck-typed pane handle.
-    diff : object | None, optional
+    diff : VtTarget | VtScreenView | None, optional
         Previous terminal or snapshot state; when provided, serializes only the
         contextual diff between *diff* and *target* (``"(unchanged)"`` when equal).
     scrubbers : Sequence[ScrubberSpec], optional
@@ -558,7 +603,7 @@ def _slice_extracted(
 
 
 def serialize_vt_snapshot(
-    target: object,
+    target: VtTarget | VtScreenView,
     *,
     scrubbers: collections.abc.Sequence[ScrubberSpec] = (),
     include_cursor_shape: bool = False,
@@ -568,7 +613,7 @@ def serialize_vt_snapshot(
 
     Parameters
     ----------
-    target : object
+    target : VtTarget | VtScreenView
         :class:`~libvt.terminal.Terminal`, :class:`~libvt.terminal.Snapshot`,
         :class:`~libvt.screen.Screen`, :class:`~libvt.screen.RegionView`,
         :class:`~libvt.contrib.tmux.capture.TmuxCaptureResult`, :class:`VtScreenView`,
@@ -1070,9 +1115,17 @@ def _convert_nested(
     include_cursor_shape: bool,
     include_styles: bool,
 ) -> object:
-    if isinstance(value, VtScreenView) or _extract_target(value) is not None:
+    if isinstance(value, VtScreenView):
         return serialize_vt_snapshot(
             value,
+            scrubbers=scrubbers,
+            include_cursor_shape=include_cursor_shape,
+            include_styles=include_styles,
+        )
+    extracted = _extract_target(value)
+    if extracted is not None:
+        return _serialize_extracted(
+            extracted,
             scrubbers=scrubbers,
             include_cursor_shape=include_cursor_shape,
             include_styles=include_styles,
@@ -1159,7 +1212,27 @@ def _build_extension_class(
     recv_style_fn: collections.abc.Callable[[str], str] = term_mod.received_style
 
     class _VtSnapshotExtension(base_cls):
-        """``syrupy`` ``.ambr`` extension for boxed VT and ``SGR`` snapshots."""
+        r"""``syrupy`` ``.ambr`` extension for boxed VT and ``SGR`` snapshots.
+
+        Serializes terminals, snapshots, screens, ``tmux`` captures, and nested
+        containers (such as multi-pane ``dict`` values) into escape-free Unicode
+        viewport boxes with a canonical metadata header and run-length
+        ``styles:`` spans.
+
+        Examples
+        --------
+        >>> from libvt.contrib.syrupy import VtSnapshotExtension
+        >>> ext = VtSnapshotExtension()
+        >>> term = Terminal(rows=1, cols=10)
+        >>> term.feed(b"\x1b[1;32mREADY\x1b[0m")
+        >>> print(ext.serialize(term))
+        size=10x1 cursor=(0,5,vis=True) alt=False modes=[]
+        ┌──────────┐
+        │READY     │
+        └──────────┘
+        styles:
+          r0[0..5]: bold fg=green
+        """
 
         _scrubbers = scrubbers
         _include_cursor_shape = include_cursor_shape
@@ -1173,7 +1246,7 @@ def _build_extension_class(
             include_cursor_shape: bool | None = None,
             include_styles: bool | None = None,
         ) -> type[t.Any]:
-            """Return a memoized :class:`VtSnapshotExtension` subclass with options.
+            r"""Return a memoized :class:`VtSnapshotExtension` subclass with options.
 
             Parameters
             ----------
@@ -1188,6 +1261,17 @@ def _build_extension_class(
             -------
             type[VtSnapshotExtension]
                 Cached ``AmberSnapshotExtension`` subclass.
+
+            Examples
+            --------
+            >>> from libvt.contrib.syrupy import VtSnapshotExtension
+            >>> PidSnapshot = VtSnapshotExtension.configure(
+            ...     scrubbers=[(r"pid=\d+", "pid=<PID>")],
+            ... )
+            >>> term = Terminal(rows=1, cols=14)
+            >>> term.feed(b"pid=73910 OK")
+            >>> "│pid=<PID> OK  │" in PidSnapshot().serialize(term)
+            True
             """
             return _build_extension_class(
                 cls._scrubbers if scrubbers is None else tuple(scrubbers),
@@ -1201,12 +1285,26 @@ def _build_extension_class(
                 ),
             )
 
+        # AmberSnapshotExtension.serialize accepts arbitrary user test values
+        # (containers, primitives, or VT targets) before narrowing via _extract_target.
         def serialize(
             self,
             data: t.Any,
             **kwargs: t.Any,
         ) -> str:
-            """Serialize terminal targets or nested containers into ``.ambr`` text."""
+            """Serialize terminal targets or nested containers into ``.ambr`` text.
+
+            Examples
+            --------
+            >>> from libvt.contrib.syrupy import VtSnapshotExtension
+            >>> left = Terminal(rows=1, cols=6)
+            >>> right = Terminal(rows=1, cols=6)
+            >>> left.feed(b"API")
+            >>> right.feed(b"WORK")
+            >>> out = VtSnapshotExtension().serialize({"left": left, "right": right})
+            >>> "│API   │" in out and "│WORK  │" in out
+            True
+            """
             matcher = kwargs.get("matcher")
             resolved = matcher(data=data, path=()) if callable(matcher) else data
             rendered: str | None = None
@@ -1265,7 +1363,26 @@ def _build_extension_class(
             serialized_data: str | bytes,
             snapshot_data: str | bytes,
         ) -> collections.abc.Iterator[str]:
-            """Yield summary lines followed by TTY-colored or ASCII-caret box diffs."""
+            """Yield summary lines followed by TTY-colored or ASCII-caret box diffs.
+
+            Examples
+            --------
+            >>> from libvt.contrib.syrupy import (
+            ...     VtSnapshotExtension,
+            ...     serialize_vt_snapshot,
+            ... )
+            >>> t1, t2 = Terminal(rows=1, cols=8), Terminal(rows=1, cols=8)
+            >>> t1.feed(b"PASS")
+            >>> t2.feed(b"FAIL")
+            >>> lines = list(
+            ...     VtSnapshotExtension().diff_lines(
+            ...         serialize_vt_snapshot(t2),
+            ...         serialize_vt_snapshot(t1),
+            ...     )
+            ... )
+            >>> any("row 0 cols 0..4: 'PASS' -> 'FAIL'" in ln for ln in lines)
+            True
+            """
             color_on = bool(reset_fn("")) and sys.stdout.isatty()
             for ln in format_vt_diff_lines(
                 str(serialized_data),
@@ -1290,6 +1407,13 @@ def get_vt_snapshot_extension() -> type[VtSnapshotExtension]:
     -------
     type[VtSnapshotExtension]
         ``AmberSnapshotExtension`` subclass imported from ``syrupy`` on first call.
+
+    Examples
+    --------
+    >>> from libvt.contrib.syrupy import get_vt_snapshot_extension
+    >>> ext_cls = get_vt_snapshot_extension()
+    >>> ext_cls.__name__
+    'VtSnapshotExtension'
     """
     return _build_extension_class()
 
@@ -1305,6 +1429,7 @@ def __dir__() -> list[str]:
     names = [
         "ScrubberSpec",
         "VtScreenView",
+        "VtTarget",
         "format_vt_diff_lines",
         "get_vt_snapshot_extension",
         "serialize_vt_snapshot",
@@ -1319,6 +1444,7 @@ __all__ = [
     "ScrubberSpec",
     "VtScreenView",
     "VtSnapshotExtension",
+    "VtTarget",
     "format_vt_diff_lines",
     "get_vt_snapshot_extension",
     "serialize_vt_snapshot",

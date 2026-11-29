@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import doctest
 import importlib.metadata
 import importlib.util
 import os
@@ -324,11 +325,11 @@ def test_configure_lru_cache_vt_screen_and_nested_containers() -> None:
     assert "Menu: [A]  B" in nested
 
     with pytest.raises(TypeError, match="Expected Terminal"):
-        serialize_vt_snapshot(object())
+        serialize_vt_snapshot(object())  # ty: ignore[invalid-argument-type]
     with pytest.raises(TypeError, match="Expected Terminal"):
-        serialize_vt_snapshot(vt_screen(object()))
+        serialize_vt_snapshot(vt_screen(object()))  # ty: ignore[invalid-argument-type]
     with pytest.raises(TypeError, match="for diff"):
-        serialize_vt_snapshot(vt_screen(t_prev, diff=object()))
+        serialize_vt_snapshot(vt_screen(t_prev, diff=object()))  # ty: ignore[invalid-argument-type]
     with pytest.raises(AttributeError):
         _ = __import__("libvt.contrib.syrupy", fromlist=["_missing"])._missing
 
@@ -592,3 +593,21 @@ def test_live_tmux_server_vs_pure_terminal_snapshot_parity(
             capture_output=True,
             check=False,
         )
+
+
+def test_vt_snapshot_extension_docstring_examples_execute() -> None:
+    """Run ``Examples`` doctests on dynamically constructed ``VtSnapshotExtension``."""
+    flags = doctest.ELLIPSIS | doctest.NORMALIZE_WHITESPACE
+    globs = {"Terminal": Terminal}
+    finder = doctest.DocTestFinder()
+    runner = doctest.DocTestRunner(optionflags=flags)
+    executed = 0
+    for test in finder.find(
+        VtSnapshotExtension, name="VtSnapshotExtension", globs=globs
+    ):
+        if not test.examples:
+            continue
+        result = runner.run(test)
+        assert result.failed == 0
+        executed += 1
+    assert executed >= 4

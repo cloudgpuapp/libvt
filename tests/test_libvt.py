@@ -244,3 +244,34 @@ def test_cross_platform_classifiers_and_ci_workflows() -> None:
         assert "macos-latest" in tests_txt
         assert "windows-latest" in tests_txt
         assert '--paths "/*"' in docs_txt
+
+
+def test_markdown_python_fences_carry_doctest_prompts() -> None:
+    """Every ``python`` fence in ``README.md`` and ``docs/`` executes as a doctest."""
+    repo_root = pathlib.Path(__file__).resolve().parent.parent
+    md_files = [repo_root / "README.md", *sorted((repo_root / "docs").rglob("*.md"))]
+    unprompted: list[str] = []
+    for path in md_files:
+        if "_build" in path.parts or path.name in ("AGENTS.md", "CLAUDE.md"):
+            continue
+        lines = path.read_text(encoding="utf-8").splitlines()
+        idx = 0
+        while idx < len(lines):
+            match = re.match(r"^([`~]{3,})python\s*$", lines[idx])
+            if match is None:
+                idx += 1
+                continue
+            delim = match.group(1)
+            start_line = idx + 1
+            idx += 1
+            body: list[str] = []
+            while idx < len(lines) and not re.match(
+                rf"^{re.escape(delim)}\s*$", lines[idx]
+            ):
+                body.append(lines[idx])
+                idx += 1
+            if not any(ln.lstrip().startswith(">>>") for ln in body):
+                rel = path.relative_to(repo_root).as_posix()
+                unprompted.append(f"{rel}:{start_line}")
+            idx += 1
+    assert unprompted == []
