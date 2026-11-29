@@ -34,6 +34,27 @@ for ISO-2022 `DOCS` (`ESC % G` / `ESC % @`) transitions,
 {meth}`Terminal.feed_str <libvt.terminal.Terminal.feed_str>` raises
 {exc}`ValueError` when the wire encoding is `"latin-1"`.
 
+#### Full-width display export and stateless snapshot history viewports (#59)
+
+{class}`~libvt.terminal.Terminal`, {class}`~libvt.terminal.Snapshot`,
+{class}`~libvt.screen.Screen`, and {class}`~libvt.screen.RegionView` add
+`display_lines` (paired with
+{attr}`RowView.display_text <libvt.screen.RowView.display_text>`) returning
+visible rows padded with trailing spaces to exact terminal-column width while
+replacing wide glyphs clipped at slice boundaries with `" "`.
+{meth}`Snapshot.viewport <libvt.terminal.Snapshot.viewport>` returns an
+immutable `(rows, cols)` {class}`~libvt.screen.RegionView` shifted upward into
+retained primary scrollback by `offset` rows without mutating live terminal
+state or blending primary history into alternate-screen snapshots. See
+{ref}`topics-migrating-from-pyte` for details.
+
+### Documentation
+
+- Expand {ref}`topics-migrating-from-pyte` with a `pyte` compatibility matrix,
+  documented omissions, and runnable doctests for coordinate indexing, legacy
+  encodings, `display_lines`, {meth}`~libvt.terminal.Snapshot.viewport` paging,
+  dirty-row deltas, query replies, and `tmux` observation (#59).
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 `libvt` 0.0.1a2 splits {class}`~libvt.config.Profile` into capability groups

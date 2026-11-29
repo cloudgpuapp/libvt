@@ -339,6 +339,44 @@ def _frozen_row_runs(
     return tuple(out)
 
 
+def _format_display_row(row: RowLike, start_c: int, stop_c: int) -> str:
+    """Format ``row[start_c:stop_c]`` padded and clipped to column width."""
+    if stop_c <= start_c:
+        return ""
+    if isinstance(row, _Row):
+        if not row.has_wide:
+            r_cols = row.cols
+            if stop_c <= r_cols:
+                return row.slice_text(start_c, stop_c)
+            if start_c >= r_cols:
+                return " " * (stop_c - start_c)
+            return row.slice_text(start_c, r_cols) + (" " * (stop_c - r_cols))
+    elif not row.runs and row.cells is None:
+        t_len = len(row.text)
+        if stop_c <= t_len:
+            return row.text[start_c:stop_c]
+        if start_c >= t_len:
+            return " " * (stop_c - start_c)
+        return row.text[start_c:t_len] + (" " * (stop_c - t_len))
+
+    limit = max(start_c, min(stop_c, row.used))
+    parts: list[str] = []
+    for c in range(start_c, limit):
+        role = raw_width_bits(row.attr_at(c))
+        if role == int(WidthRole.SPACER_TAIL):
+            if c == start_c:
+                parts.append(" ")
+        elif role == int(WidthRole.SPACER_HEAD):
+            parts.append(" ")
+        elif role == int(WidthRole.WIDE):
+            parts.append(row.char_at(c) if c + 1 < stop_c else " ")
+        else:
+            parts.append(row.char_at(c))
+    if stop_c > limit:
+        parts.append(" " * (stop_c - limit))
+    return "".join(parts)
+
+
 class RowView(collections.abc.Sequence[Cell]):
     """Read-only sequence view over one live viewport or scrollback row."""
 
@@ -387,6 +425,12 @@ class RowView(collections.abc.Sequence[Cell]):
         else:
             raw = "".join(row.char_at(c) for c in range(self._col_range.start, limit))
         return raw.rstrip(" ")
+
+    @property
+    def display_text(self) -> str:
+        """Return space-padded text spanning ``len(self)`` terminal columns."""
+        row = self._current_row()
+        return _format_display_row(row, self._col_range.start, self._col_range.stop)
 
     @property
     def runs(self) -> tuple[RowRun, ...]:
@@ -729,6 +773,13 @@ class RegionView(collections.abc.Sequence[RowView]):
         return tuple(RowView(r, self._col_range).text for r in self._rows)
 
     @property
+    def display_lines(self) -> tuple[str, ...]:
+        """Return space-padded text of width ``cols`` for each row in the region."""
+        start_c = self._col_range.start
+        stop_c = self._col_range.stop
+        return tuple(_format_display_row(r, start_c, stop_c) for r in self._rows)
+
+    @property
     def text(self) -> str:
         """Return newline-joined text with trailing empty rows omitted."""
         lines = list(self.lines)
@@ -1053,6 +1104,12 @@ class Screen:
     def lines(self) -> tuple[str, ...]:
         """Return right-trimmed text for every visible row."""
         return tuple(r.rstrip_text() for r in self._rows)
+
+    @property
+    def display_lines(self) -> tuple[str, ...]:
+        """Return space-padded text of width ``cols`` for every visible row."""
+        cols = self._cols
+        return tuple(_format_display_row(r, 0, cols) for r in self._rows)
 
     @property
     def text(self) -> str:
