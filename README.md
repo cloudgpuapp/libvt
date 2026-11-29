@@ -25,9 +25,12 @@ Install with `pip`:
 $ pip install "libvt>=0.0.1a3,<0.1"
 ```
 
-Optional test extras add `vt_*` [pytest fixtures][pytest_plugin] (`libvt[pytest]`)
-or boxed `.ambr` and `SGR` snapshot testing with [syrupy][contrib_syrupy]
-(`libvt[syrupy]`):
+Optional extras install the `pytest` fixture plugin (`libvt[pytest]`) or the
+`syrupy` `.ambr` snapshot adapter (`libvt[syrupy]`):
+
+```console
+$ uv add --dev "libvt[pytest]>=0.0.1a3,<0.1"
+```
 
 ```console
 $ uv add --dev "libvt[syrupy]>=0.0.1a3,<0.1"
@@ -66,6 +69,7 @@ checks visible text, wide-character column alignment, and cursor coordinates
 inline without extra dependencies or snapshot files:
 
 ```python
+>>> import libvt
 >>> from libvt.testing import assert_screen_box
 >>> t = libvt.Terminal(rows=2, cols=8)
 >>> t.feed("日本ok\r\ndone".encode())
@@ -81,16 +85,17 @@ inline without extra dependencies or snapshot files:
 ... )
 ```
 
-### Snapshot multi-row TUIs and `SGR` styles with `syrupy`
+### Serialize and scrub multi-row TUIs (`libvt.testing`)
 
-Reach for [`libvt.contrib.syrupy`][contrib_syrupy] (`libvt[syrupy]`) when a TUI,
-progress panel, or `tmux` layout spans many styled rows or dynamic IDs.
-[`vt_screen()`][vt_screen] and [`serialize_vt_snapshot()`][serialize_vt_snapshot]
-emit escape-free `.ambr` boxes with run-length `styles:` spans while absorbing
-regex scrubber width changes inside `│` borders:
+When a TUI, progress panel, or `tmux` layout spans many styled rows or dynamic
+IDs, [`vt_screen()`][vt_screen] and [`serialize_vt_snapshot()`][serialize_vt_snapshot]
+in `libvt.testing` emit escape-free boxes with run-length `styles:` spans while
+absorbing regex scrubber width changes inside `│` borders — with no extra
+dependencies (`unittest`, `assert`, `inline-snapshot`, or `pytest-regressions`):
 
 ```python
->>> from libvt.contrib.syrupy import serialize_vt_snapshot, vt_screen
+>>> import libvt
+>>> from libvt.testing import serialize_vt_snapshot, vt_screen
 >>> ui = libvt.Terminal(rows=3, cols=22)
 >>> ui.feed(
 ...     b"\x1b[?1049h\x1b[H"
@@ -117,6 +122,52 @@ styles:
   r1[2..7]: bold fg=green
 ```
 
+### Test with `pytest` fixtures (`libvt[pytest]`)
+
+[`libvt.pytest_plugin`][pytest_plugin] (`libvt[pytest]`) provides `vt_terminal`
+(wired to a 4 KiB `FlightRecorder`), `vt_factory`, `vt_recorder`, `vt_parser`,
+and POSIX `vt_pty` fixtures with no snapshot-tool dependencies:
+
+```python
+>>> import libvt
+>>> from libvt.pytest_plugin import TerminalFactory
+>>> from libvt.testing import assert_screen_box
+>>> def test_prompt(vt_factory: TerminalFactory) -> None:
+...     term = vt_factory(rows=2, cols=10)
+...     term.feed(b"\x1b[1;32mOK\x1b[0m\r\nready> ")
+...     assert_screen_box(
+...         term,
+...         """
+...         ┌──────────┐
+...         │OK        │
+...         │ready>    │
+...         └──────────┘
+...         """,
+...         cursor=(1, 7),
+...     )
+>>> test_prompt(libvt.Terminal)
+```
+
+### Persist `.ambr` snapshots (`libvt[syrupy]`)
+
+[`libvt.contrib.syrupy`][contrib_syrupy] (`libvt[syrupy]`) adapts
+`libvt.testing` into `VtSnapshotExtension` for `syrupy` `.ambr` golden files and
+conditionally registers [`vt_snapshot`][vt_snapshot] when `syrupy` is active:
+
+```python
+>>> import libvt
+>>> from libvt.contrib.syrupy import VtSnapshotExtension
+>>> term = libvt.Terminal(rows=1, cols=12)
+>>> term.feed(b"\x1b[1;32mPASS\x1b[0m")
+>>> print(VtSnapshotExtension().serialize(term))
+size=12x1 cursor=(0,4,vis=True) alt=False modes=[]
+┌────────────┐
+│PASS        │
+└────────────┘
+styles:
+  r0[0..4]: bold fg=green
+```
+
 ### Render, strip, and explain VT byte streams
 
 [`render()`][render] returns screen text after processing terminal output.
@@ -124,6 +175,7 @@ styles:
 [`explain()`][explain] identifies the sequences in a byte stream:
 
 ```python
+>>> import libvt
 >>> from libvt.codec import explain
 >>> libvt.render(b"\x1b[1;32mready\x1b[0m\r\nitem 1", rows=4, cols=20)
 'ready\nitem 1'
@@ -160,8 +212,9 @@ MIT License. See [LICENSE](LICENSE).
 [assert_screen_box]: https://libvt.git-pull.com/api/testing/#libvt.testing.assert_screen_box
 [contrib_syrupy]: https://libvt.git-pull.com/api/contrib_syrupy/
 [pytest_plugin]: https://libvt.git-pull.com/api/pytest_plugin/
-[vt_screen]: https://libvt.git-pull.com/api/contrib_syrupy/#libvt.contrib.syrupy.vt_screen
-[serialize_vt_snapshot]: https://libvt.git-pull.com/api/contrib_syrupy/#libvt.contrib.syrupy.serialize_vt_snapshot
+[vt_snapshot]: https://libvt.git-pull.com/api/contrib_syrupy/#libvt.contrib.syrupy.vt_snapshot
+[vt_screen]: https://libvt.git-pull.com/api/testing/#libvt.testing.vt_screen
+[serialize_vt_snapshot]: https://libvt.git-pull.com/api/testing/#libvt.testing.serialize_vt_snapshot
 [render]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.render
 [strip]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.strip
 [explain]: https://libvt.git-pull.com/api/codec/#libvt.codec.explain

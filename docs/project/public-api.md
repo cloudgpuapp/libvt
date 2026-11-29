@@ -26,14 +26,22 @@ Import specialized types and helpers from their owning submodules:
   streaming VT500 parser, screen grid views, incremental
   {class}`~libvt.terminal.SyncToken` / {class}`~libvt.terminal.ScreenDelta`
   replicas, and {class}`~libvt.terminal.Formatter`
-- {mod}`libvt.input`, {mod}`libvt.aio`, {mod}`libvt.codec`, and
-  {mod}`libvt.testing` — mode-aware input encoders,
-  {class}`~libvt.aio.AsyncSession` transports, sequence disassembly, and screen
-  assertions
+- {mod}`libvt.input`, {mod}`libvt.aio`, and {mod}`libvt.codec` — mode-aware
+  input encoders, {class}`~libvt.aio.AsyncSession` transports, and sequence
+  disassembly
+- {mod}`libvt.testing` — zero-dependency screen assertions
+  ({func}`~libvt.testing.assert_screen`,
+  {func}`~libvt.testing.assert_screen_box`) and boxed VT snapshot serialization,
+  scrubbing, and diffing ({func}`~libvt.testing.serialize_vt_snapshot`,
+  {func}`~libvt.testing.vt_screen`, {func}`~libvt.testing.format_vt_diff_lines`)
+- {mod}`libvt.pytest_plugin` — optional `pytest` fixtures (`libvt[pytest]`):
+  {fixture}`vt_terminal`, {fixture}`vt_factory`, {fixture}`vt_recorder`,
+  {fixture}`vt_parser`, and {fixture}`vt_pty`
 - {mod}`libvt.contrib.tmux` — decoupled `tmux` inner-pane profiles,
   `capture-pane` decoders, and `-C` / `-CC` control-mode parser and pane sync
-- {mod}`libvt.contrib.syrupy` — optional `syrupy` boxed VT and `SGR` `.ambr`
-  snapshot serializer, `VtSnapshotExtension`, and `vt_screen` wrapper
+- {mod}`libvt.contrib.syrupy` — optional `syrupy` `.ambr` adapter
+  (`libvt[syrupy]`): {class}`~libvt.contrib.syrupy.VtSnapshotExtension` and
+  conditional {fixture}`vt_snapshot` `pytest11` fixture
 
 ## What Is Internal
 

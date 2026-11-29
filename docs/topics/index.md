@@ -2,8 +2,8 @@
 
 # Topics
 
-Guides covering `libvt`'s parser and screen design, screen assertions and
-`.ambr` snapshots, synchronized redraws and `asyncio` adapters, terminal
+Guides covering `libvt`'s parser and screen design, immutable snapshots,
+terminal testing systems, synchronized redraws and `asyncio` adapters, terminal
 protocols and input encoding, and migrating from `pyte`.
 
 ::::{grid} 1 1 2 2
@@ -15,10 +15,16 @@ protocols and input encoding, and migrating from `pyte`.
 How the parser, screen, terminal, and I/O adapters divide work, plus viewport, scrollback, and Unicode 17 storage.
 :::
 
-:::{grid-item-card} Testing & Snapshots
-:link: testing-and-snapshots
+:::{grid-item-card} Snapshots
+:link: snapshots
 :link-type: doc
-Immutable {class}`~libvt.terminal.Snapshot` viewports, inline {func}`~libvt.testing.assert_screen_box` checks, and {mod}`libvt.contrib.syrupy` `.ambr` snapshots.
+Immutable {class}`~libvt.terminal.Snapshot` captures, {attr}`~libvt.terminal.Terminal.committed` vs {meth}`~libvt.terminal.Terminal.snapshot`, {meth}`~libvt.terminal.Snapshot.viewport` scrollback paging, and {meth}`~libvt.terminal.Snapshot.to_dict`.
+:::
+
+:::{grid-item-card} Testing Terminal Programs
+:link: testing
+:link-type: doc
+Three decoupled testing systems built on snapshots: {mod}`libvt.testing`, {mod}`libvt.pytest_plugin` (`libvt[pytest]`), and {mod}`libvt.contrib.syrupy` (`libvt[syrupy]`).
 :::
 
 :::{grid-item-card} Synchronized Output & `asyncio`
@@ -47,7 +53,8 @@ Differences in terminal construction, coordinates, alternate screens, and query 
 :maxdepth: 2
 
 architecture
-testing-and-snapshots
+snapshots
+testing
 sync-and-asyncio
 protocols-and-input
 migrating-from-pyte

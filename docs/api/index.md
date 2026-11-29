@@ -53,10 +53,24 @@ Streaming VT500 `Parser`, `CsiParams`, `Action` records, and `parse_sgr`.
 Mode-aware `KeyEvent`, `MouseEvent`, `PasteEvent`, and VT sequence `explain`.
 :::
 
-:::{grid-item-card} `libvt.aio`, `testing`, & `pytest_plugin`
+:::{grid-item-card} `libvt.aio`
 :link: aio
 :link-type: doc
-`AsyncTerminalStream`, POSIX `open_pty`, `assert_screen`, and `vt_*` fixtures.
+`AsyncTerminalStream` and POSIX `open_pty` subprocess sessions.
+:::
+
+:::{grid-item-card} `libvt.testing`
+:link: testing
+:link-type: doc
+Zero-dependency `assert_screen`, `assert_screen_box`, `vt_screen`,
+`serialize_vt_snapshot`, and `format_vt_diff_lines`.
+:::
+
+:::{grid-item-card} `libvt.pytest_plugin`
+:link: pytest_plugin
+:link-type: doc
+Import-light `vt_terminal`, `vt_factory`, `vt_recorder`, `vt_parser`, and
+`vt_pty` fixtures (`libvt[pytest]`).
 :::
 
 :::{grid-item-card} `libvt.graphics`
@@ -75,8 +89,8 @@ Decoupled `tmux_profile`, `decode_tmux_capture`, `TmuxControlParser`, and
 :::{grid-item-card} `libvt.contrib.syrupy`
 :link: contrib_syrupy
 :link-type: doc
-Optional `syrupy` `VtSnapshotExtension`, `vt_screen`, and escape-free boxed VT
-and `SGR` `.ambr` serialization.
+Optional `syrupy` `VtSnapshotExtension` and conditional `vt_snapshot` fixture for
+`.ambr` golden files (`libvt[syrupy]`).
 :::
 
 ::::

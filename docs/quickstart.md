@@ -17,8 +17,12 @@ $ uv add "libvt>=0.0.1a3,<0.1"
 $ pip install "libvt>=0.0.1a3,<0.1"
 ```
 
-Optional test extras add `vt_*` fixtures (`libvt[pytest]`) or `.ambr` snapshot
-support for `syrupy` (`libvt[syrupy]`):
+Optional extras install the `pytest` fixture plugin (`libvt[pytest]`) or the
+`syrupy` `.ambr` adapter (`libvt[syrupy]`):
+
+```console
+$ uv add --dev "libvt[pytest]>=0.0.1a3,<0.1"
+```
 
 ```console
 $ uv add --dev "libvt[syrupy]>=0.0.1a3,<0.1"
@@ -96,6 +100,7 @@ mouse, focus, and paste events ({class}`libvt.input.KeyEvent`,
 {doc}`topics/protocols-and-input` for paste validation options):
 
 ```python
+>>> import libvt
 >>> from libvt.input import KeyEvent, PasteEvent
 >>> term = libvt.Terminal(rows=4, cols=20)
 >>> term.feed(b"\x1b[>1u\x1b[?2004h")
@@ -105,15 +110,15 @@ b'\x1b[107;5u'
 b'\x1b[200~line 1\nline 2\x1b[201~'
 ```
 
-## Inline pytest assertions
+## Testing utilities (`libvt.testing`)
 
-Most screen checks can stay inline inside the test function.
+Core {mod}`libvt.testing` requires neither `pytest` nor `syrupy`.
 {func}`libvt.testing.assert_screen` compares visible text and optional cursor
 coordinates; {func}`libvt.testing.assert_screen_box` checks column-aligned
-`┌──┐` frames and trailing `W` soft-wrap markers, showing expected and actual
-screens on failure:
+`┌──┐` frames and trailing `W` soft-wrap markers:
 
 ```python
+>>> import libvt
 >>> from libvt.testing import assert_screen, assert_screen_box
 >>> term = libvt.Terminal(rows=2, cols=8)
 >>> term.feed("日本!\r\nok".encode())
@@ -130,22 +135,14 @@ screens on failure:
 ... )
 ```
 
-To include recent input bytes and their decoded VT sequences in failure
-messages when diagnosing a failing test, pass `recorder=FlightRecorder()` from
-{mod}`libvt.terminal` to `Terminal` (the
-{func}`~libvt.pytest_plugin.vt_terminal` pytest fixture attaches a
-{class}`~libvt.terminal.FlightRecorder` by default).
-
-## Boxed `.ambr` snapshots (`syrupy`)
-
-Reach for {mod}`libvt.contrib.syrupy` (`libvt[syrupy]`) when testing multi-row
-TUIs, `SGR` color palettes, hyperlinks, or multi-pane `tmux` captures.
-{func}`~libvt.contrib.syrupy.vt_screen` and
-{func}`~libvt.contrib.syrupy.serialize_vt_snapshot` render escape-free boxes
-with run-length `styles:` spans and regime-aware regex scrubbing:
+For multi-row TUIs, `SGR` color palettes, hyperlinks, or `tmux` captures,
+{func}`~libvt.testing.vt_screen` and
+{func}`~libvt.testing.serialize_vt_snapshot` emit escape-free boxes with
+run-length `styles:` spans and regime-aware regex scrubbing:
 
 ```python
->>> from libvt.contrib.syrupy import serialize_vt_snapshot, vt_screen
+>>> import libvt
+>>> from libvt.testing import serialize_vt_snapshot, vt_screen
 >>> term = libvt.Terminal(rows=2, cols=18)
 >>> term.feed(b"\x1b[1;36mAPI\x1b[0m  pid=49102\r\nstatus: ready")
 >>> print(serialize_vt_snapshot(vt_screen(term, scrubbers=[(r"pid=\d+", "pid=<PID>")])))
@@ -158,5 +155,42 @@ styles:
   r0[0..3]: bold fg=cyan
 ```
 
+## Pytest plugin (`libvt[pytest]`)
+
+{mod}`libvt.pytest_plugin` registers {fixture}`vt_terminal` (pre-wired to a
+4 KiB {class}`~libvt.terminal.FlightRecorder`), {fixture}`vt_factory`,
+{fixture}`vt_recorder`, {fixture}`vt_parser`, and POSIX {fixture}`vt_pty`:
+
+```python
+>>> from libvt.pytest_plugin import TerminalFactory
+>>> from libvt.testing import assert_screen
+>>> def test_prompt(vt_factory: TerminalFactory) -> None:
+...     term = vt_factory(rows=1, cols=10)
+...     term.feed(b"ready> ")
+...     assert_screen(term, "ready> ", cursor=(0, 7))
+>>> test_prompt(vt_factory)  # doctest: +HIDE
+```
+
+## Golden `.ambr` adapter (`libvt[syrupy]`)
+
+When [syrupy](https://syrupy-project.github.io/syrupy/) is installed
+(`libvt[syrupy]`), {mod}`libvt.contrib.syrupy` provides
+{class}`~libvt.contrib.syrupy.VtSnapshotExtension` and conditionally registers
+{fixture}`vt_snapshot` whenever `syrupy` is active:
+
+```python
+>>> import libvt
+>>> from libvt.testing import vt_screen
+>>> def test_api_status(vt_snapshot):
+...     term = libvt.Terminal(rows=2, cols=18)
+...     term.feed(b"\x1b[1;36mAPI\x1b[0m  pid=49102\r\nstatus: ready")
+...     assert vt_screen(term, scrubbers=[(r"pid=\d+", "pid=<PID>")]) == vt_snapshot
+>>> class _CheckQuickstartAmbr:  # doctest: +HIDE
+...     def __eq__(self, other: object) -> bool:  # doctest: +HIDE
+...         return "│API  pid=<PID>    │" in vt_snapshot.extension.serialize(other)  # doctest: +HIDE
+>>> test_api_status(_CheckQuickstartAmbr())  # doctest: +HIDE
+```
+
 For region slicing, step-to-step TUI deltas (`diff=`), failure diff formatting,
-and shared `conftest.py` scrubbers, see {doc}`topics/testing-and-snapshots`.
+and shared `conftest.py` scrubbers, see {doc}`topics/snapshots` and
+{doc}`topics/testing`.

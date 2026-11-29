@@ -21,7 +21,7 @@ Feed terminal output, inspect cells and styles, and assert screen state.
 :::{grid-item-card} Topics
 :link: topics/index
 :link-type: doc
-Architecture and scrollback, testing and `.ambr` snapshots, synchronized redraws (`?2026`), protocols and input, and migrating from `pyte`.
+Architecture and scrollback, immutable snapshots, terminal testing, synchronized redraws (`?2026`), protocols and input, and migrating from `pyte`.
 :::
 
 :::{grid-item-card} API Reference

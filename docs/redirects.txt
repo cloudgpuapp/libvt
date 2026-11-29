@@ -1,1 +1,2 @@
 "api/tmux" "api/contrib_tmux"
+"topics/testing-and-snapshots" "topics/testing"
