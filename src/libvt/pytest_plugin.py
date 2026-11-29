@@ -67,7 +67,22 @@ if t.TYPE_CHECKING:
 
 @pytest.fixture
 def vt_recorder() -> FlightRecorder:
-    """Return a fresh 4 KiB :class:`~libvt.terminal.FlightRecorder`."""
+    r"""Return a fresh 4 KiB :class:`~libvt.terminal.FlightRecorder`.
+
+    Returns
+    -------
+    FlightRecorder
+        Per-test ring buffer capturing up to 4096 input bytes for
+        :exc:`~libvt.exc.ScreenAssertionError` failure traces.
+
+    Examples
+    --------
+    >>> from libvt import Terminal
+    >>> term = Terminal(rows=1, cols=10, recorder=vt_recorder)
+    >>> term.feed(b"\x1b[31merr\x1b[0m")
+    >>> vt_recorder.tail()
+    b'\x1b[31merr\x1b[0m'
+    """
     from libvt.terminal import FlightRecorder
 
     return FlightRecorder()
@@ -75,7 +90,21 @@ def vt_recorder() -> FlightRecorder:
 
 @pytest.fixture
 def vt_terminal(vt_recorder: FlightRecorder) -> Terminal:
-    """Return a fresh ``24x80`` :class:`~libvt.terminal.Terminal` with recorder."""
+    r"""Return a fresh ``24x80`` :class:`~libvt.terminal.Terminal` with recorder.
+
+    Returns
+    -------
+    Terminal
+        Function-scoped ``24x80`` terminal pre-wired to :func:`vt_recorder` so
+        failed :func:`~libvt.testing.assert_screen` checks include disassembled
+        VT traces.
+
+    Examples
+    --------
+    >>> vt_terminal.feed(b"\x1b[1;32mready\x1b[0m\r\ndone")
+    >>> vt_terminal.lines[:2]
+    ('ready', 'done')
+    """
     from libvt.terminal import Terminal
 
     return Terminal(rows=24, cols=80, recorder=vt_recorder)
@@ -83,7 +112,22 @@ def vt_terminal(vt_recorder: FlightRecorder) -> Terminal:
 
 @pytest.fixture
 def vt_factory() -> TerminalFactory:
-    """Return a typed factory creating :class:`~libvt.terminal.Terminal` instances."""
+    r"""Return a typed factory creating :class:`~libvt.terminal.Terminal` instances.
+
+    Returns
+    -------
+    TerminalFactory
+        Keyword-configurable constructor accepting ``rows``, ``cols``,
+        ``scrollback``, ``profile``, ``policy``, ``limits``, ``on_event``,
+        ``record_events``, and ``recorder``.
+
+    Examples
+    --------
+    >>> term = vt_factory(rows=2, cols=12)
+    >>> term.feed(b"step 1\r\nstep 2")
+    >>> term.lines
+    ('step 1', 'step 2')
+    """
     from libvt.config import DEFAULT_LIMITS, DEFAULT_POLICY, DEFAULT_PROFILE
     from libvt.terminal import Terminal
 
@@ -116,7 +160,19 @@ def vt_factory() -> TerminalFactory:
 
 @pytest.fixture
 def vt_parser() -> Parser:
-    """Return a fresh streaming :class:`~libvt.parser.Parser`."""
+    r"""Return a fresh streaming :class:`~libvt.parser.Parser`.
+
+    Returns
+    -------
+    Parser
+        Function-scoped VT500 byte parser in ``GROUND`` state.
+
+    Examples
+    --------
+    >>> actions = vt_parser.feed(b"\x1b[31mok")
+    >>> [type(a).__name__ for a in actions]
+    ['CsiDispatch', 'Print']
+    """
     from libvt.parser import Parser
 
     return Parser()
@@ -124,7 +180,14 @@ def vt_parser() -> Parser:
 
 @pytest.fixture
 def vt_pty() -> PtyFactory:
-    """Return a POSIX :func:`~libvt.aio.open_pty` factory (skips on Windows)."""
+    """Return a POSIX :func:`~libvt.aio.open_pty` factory (skips on Windows).
+
+    Returns
+    -------
+    PtyFactory
+        Async context-manager factory spawning subprocesses attached to a
+        POSIX pseudo-terminal. Calls ``pytest.skip`` on ``win32``.
+    """
     if sys.platform == "win32":
         pytest.skip("vt_pty requires POSIX pty.openpty()")
 

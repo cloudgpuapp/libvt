@@ -47,6 +47,7 @@ Changes = "https://github.com/tmux-python/libvt/blob/master/CHANGES"
 
 [project.entry-points.pytest11]
 libvt = "libvt.pytest_plugin"
+libvt_syrupy = "libvt.contrib.syrupy:_pytest_plugin"
 
 [dependency-groups]
 dev = [

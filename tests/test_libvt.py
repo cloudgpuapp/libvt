@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import doctest
 import importlib
 import importlib.metadata
+import importlib.util
 import inspect
 import pathlib
 import pkgutil
@@ -92,10 +94,20 @@ def test_import_libvt_and_pytest_plugin_leave_subsystems_unloaded() -> None:
         "import sys, libvt.pytest_plugin; "
         "assert 'libvt.terminal' not in sys.modules, list(sys.modules); "
         "assert 'libvt._ucd' not in sys.modules, list(sys.modules); "
+        "assert 'syrupy' not in sys.modules, list(sys.modules); "
+        "assert 'libvt.contrib.syrupy' not in sys.modules, list(sys.modules); "
         "assert 'asyncio' not in sys.modules, list(sys.modules); "
         "assert 'pty' not in sys.modules, list(sys.modules)"
     )
-    for snippet in (root_script, plugin_script):
+    syrupy_contrib_script = (
+        "import sys, libvt.contrib.syrupy; "
+        "assert 'libvt.terminal' not in sys.modules, list(sys.modules); "
+        "assert 'libvt.testing' not in sys.modules, list(sys.modules); "
+        "assert 'libvt._ucd' not in sys.modules, list(sys.modules); "
+        "assert 'syrupy' not in sys.modules, list(sys.modules); "
+        "assert 'pytest' not in sys.modules, list(sys.modules)"
+    )
+    for snippet in (root_script, plugin_script, syrupy_contrib_script):
         proc = subprocess.run(
             (sys.executable, "-c", snippet),
             capture_output=True,
@@ -275,3 +287,48 @@ def test_markdown_python_fences_carry_doctest_prompts() -> None:
                 unprompted.append(f"{rel}:{start_line}")
             idx += 1
     assert unprompted == []
+
+
+def test_documented_examples_include_explicit_imports(
+    request: pytest.FixtureRequest,
+) -> None:
+    """Blocks in ``README.md``, ``quickstart``, and topic/API pages carry imports."""
+    from libvt.parser import Parser
+
+    repo_root = pathlib.Path(__file__).resolve().parent.parent
+    pages = (
+        "README.md",
+        "docs/quickstart.md",
+        "docs/topics/snapshots.md",
+        "docs/topics/testing.md",
+        "docs/api/testing.md",
+        "docs/api/pytest_plugin.md",
+        "docs/api/contrib_syrupy.md",
+    )
+    has_syrupy = importlib.util.find_spec(
+        "syrupy"
+    ) is not None and request.config.pluginmanager.hasplugin("syrupy")
+    flags = doctest.ELLIPSIS | doctest.NORMALIZE_WHITESPACE
+    fence_re = re.compile(r"(?m)^([`~]{3,})python\s*\n(.*?)\n\1\s*$", re.DOTALL)
+
+    for rel in pages:
+        path = repo_root / rel
+        assert path.is_file(), rel
+        text = path.read_text(encoding="utf-8")
+        for idx, match in enumerate(fence_re.finditer(text)):
+            code = re.sub(r"\s*#\s*doctest:\s*\+HIDE\b", "", match.group(2))
+            if "syrupy" in code and not has_syrupy:
+                continue
+            globs: dict[str, object] = {}
+            if "vt_factory" in code and rel != "README.md":
+                globs["vt_factory"] = libvt.Terminal
+            if "vt_parser" in code:
+                globs["vt_parser"] = Parser()
+            if "vt_snapshot" in code and has_syrupy:
+                globs["vt_snapshot"] = request.getfixturevalue("vt_snapshot")
+            dt = doctest.DocTestParser().get_doctest(
+                code, globs, f"{rel}[{idx}]", str(path), 1
+            )
+            res = doctest.DocTestRunner(optionflags=flags).run(dt, clear_globs=False)
+            assert res.failed == 0, f"{rel}[{idx}] failed without implicit imports"
+            assert res.attempted >= 1
