@@ -7,7 +7,7 @@ tool-agnostic {func}`~libvt.testing.serialize_vt_snapshot`,
 helpers. Install with the `syrupy` extra:
 
 ```console
-$ uv add --dev "libvt[syrupy]>=0.0.1a3,<0.1"
+$ uv add --dev "libvt[syrupy]>=0.0.1a4,<0.1"
 ```
 
 When `syrupy` is active in `pytest`, `libvt_syrupy` automatically registers

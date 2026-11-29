@@ -1,10 +1,23 @@
 # Changelog
 
-## libvt 0.0.1a4 (Yet to be released)
+## libvt 0.0.1a5 (Yet to be released)
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+## libvt 0.0.1a4 (2026-11-29)
+
+`libvt` 0.0.1a4 adds tool-agnostic boxed VT and `SGR` snapshot serialization,
+regime-aware dynamic-value scrubbing, and compact failure diffs in core
+{mod}`libvt.testing` ({func}`~libvt.testing.serialize_vt_snapshot`,
+{func}`~libvt.testing.vt_screen`, and
+{func}`~libvt.testing.format_vt_diff_lines`) with zero runtime dependencies. It
+also adds optional `libvt[pytest]` and `libvt[syrupy]` extras, pairing
+{mod}`libvt.pytest_plugin` fixtures with {mod}`libvt.contrib.syrupy`'s
+{class}`~libvt.contrib.syrupy.VtSnapshotExtension` and conditional
+{fixture}`vt_snapshot` `.ambr` fixture. See {ref}`topics-snapshots` and
+{ref}`topics-testing` for details and runnable examples.
 
 ### What's new
 
