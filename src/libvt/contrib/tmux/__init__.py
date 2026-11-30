@@ -1,4 +1,4 @@
-"""Decoupled ``tmux`` profile, ``capture-pane``, and control-mode integration."""
+"""Decoupled ``tmux`` profile, ``capture-pane``, window, and control-mode adapters."""
 
 from __future__ import annotations
 
@@ -41,6 +41,20 @@ if t.TYPE_CHECKING:
         parse_tmux_version,
         tmux_profile,
     )
+    from libvt.contrib.tmux.window import (
+        TMUX_WINDOW_METADATA_FORMAT,
+        TMUX_WINDOW_PANE_FORMAT,
+        TmuxPaneSource,
+        TmuxWindowCaptureCommand,
+        TmuxWindowCaptureResult,
+        TmuxWindowLayout,
+        TmuxWindowListCommand,
+        TmuxWindowPane,
+        build_tmux_window_capture_command,
+        build_tmux_window_list_command,
+        composite_tmux_window,
+        parse_tmux_window_layout,
+    )
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "CaptureCompleteness": ("libvt.contrib.tmux.capture", "CaptureCompleteness"),
@@ -49,6 +63,14 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "TMUX_METADATA_FORMAT": ("libvt.contrib.tmux.capture", "TMUX_METADATA_FORMAT"),
     "TMUX_OBSERVER_POLICY": ("libvt.contrib.tmux.profile", "TMUX_OBSERVER_POLICY"),
     "TMUX_PROFILE": ("libvt.contrib.tmux.profile", "TMUX_PROFILE"),
+    "TMUX_WINDOW_METADATA_FORMAT": (
+        "libvt.contrib.tmux.window",
+        "TMUX_WINDOW_METADATA_FORMAT",
+    ),
+    "TMUX_WINDOW_PANE_FORMAT": (
+        "libvt.contrib.tmux.window",
+        "TMUX_WINDOW_PANE_FORMAT",
+    ),
     "TmuxAttachPhase": ("libvt.contrib.tmux.control", "TmuxAttachPhase"),
     "TmuxCaptureCommand": ("libvt.contrib.tmux.capture", "TmuxCaptureCommand"),
     "TmuxCaptureResult": ("libvt.contrib.tmux.capture", "TmuxCaptureResult"),
@@ -63,19 +85,44 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "TmuxNotification": ("libvt.contrib.tmux.control", "TmuxNotification"),
     "TmuxOutput": ("libvt.contrib.tmux.control", "TmuxOutput"),
     "TmuxPaneMetadata": ("libvt.contrib.tmux.capture", "TmuxPaneMetadata"),
+    "TmuxPaneSource": ("libvt.contrib.tmux.window", "TmuxPaneSource"),
     "TmuxPaneSync": ("libvt.contrib.tmux.control", "TmuxPaneSync"),
     "TmuxPause": ("libvt.contrib.tmux.control", "TmuxPause"),
     "TmuxSubscriptionChanged": (
         "libvt.contrib.tmux.control",
         "TmuxSubscriptionChanged",
     ),
+    "TmuxWindowCaptureCommand": (
+        "libvt.contrib.tmux.window",
+        "TmuxWindowCaptureCommand",
+    ),
+    "TmuxWindowCaptureResult": (
+        "libvt.contrib.tmux.window",
+        "TmuxWindowCaptureResult",
+    ),
+    "TmuxWindowLayout": ("libvt.contrib.tmux.window", "TmuxWindowLayout"),
+    "TmuxWindowListCommand": ("libvt.contrib.tmux.window", "TmuxWindowListCommand"),
+    "TmuxWindowPane": ("libvt.contrib.tmux.window", "TmuxWindowPane"),
     "build_tmux_capture_command": (
         "libvt.contrib.tmux.capture",
         "build_tmux_capture_command",
     ),
+    "build_tmux_window_capture_command": (
+        "libvt.contrib.tmux.window",
+        "build_tmux_window_capture_command",
+    ),
+    "build_tmux_window_list_command": (
+        "libvt.contrib.tmux.window",
+        "build_tmux_window_list_command",
+    ),
+    "composite_tmux_window": ("libvt.contrib.tmux.window", "composite_tmux_window"),
     "decode_tmux_capture": ("libvt.contrib.tmux.capture", "decode_tmux_capture"),
     "parse_flagged_line": ("libvt.contrib.tmux.capture", "parse_flagged_line"),
     "parse_tmux_version": ("libvt.contrib.tmux.profile", "parse_tmux_version"),
+    "parse_tmux_window_layout": (
+        "libvt.contrib.tmux.window",
+        "parse_tmux_window_layout",
+    ),
     "tmux_profile": ("libvt.contrib.tmux.profile", "tmux_profile"),
     "unescape_tmux_control_output": (
         "libvt.contrib.tmux.control",
@@ -88,6 +135,8 @@ __all__ = [
     "TMUX_METADATA_FORMAT",
     "TMUX_OBSERVER_POLICY",
     "TMUX_PROFILE",
+    "TMUX_WINDOW_METADATA_FORMAT",
+    "TMUX_WINDOW_PANE_FORMAT",
     "CaptureCompleteness",
     "CaptureInput",
     "TmuxAttachPhase",
@@ -104,13 +153,23 @@ __all__ = [
     "TmuxNotification",
     "TmuxOutput",
     "TmuxPaneMetadata",
+    "TmuxPaneSource",
     "TmuxPaneSync",
     "TmuxPause",
     "TmuxSubscriptionChanged",
+    "TmuxWindowCaptureCommand",
+    "TmuxWindowCaptureResult",
+    "TmuxWindowLayout",
+    "TmuxWindowListCommand",
+    "TmuxWindowPane",
     "build_tmux_capture_command",
+    "build_tmux_window_capture_command",
+    "build_tmux_window_list_command",
+    "composite_tmux_window",
     "decode_tmux_capture",
     "parse_flagged_line",
     "parse_tmux_version",
+    "parse_tmux_window_layout",
     "tmux_profile",
     "unescape_tmux_control_output",
 ]
