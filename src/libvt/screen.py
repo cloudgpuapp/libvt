@@ -20,14 +20,27 @@ from libvt._grid import (
     _HistoryBuffer,
     _Row,
     _RowGenCounter,
+    make_cell_ext,
+    pack_pen_base,
     raw_width_bits,
     unpack_style,
     unpack_width_role,
 )
-from libvt._ucd import WidthRole
+from libvt._ucd import (
+    SAFE_NARROW_BMP_RE,
+    WidthRole,
+    display_width,
+    segment_graphemes,
+)
+from libvt.config import DEFAULT_PROFILE, Profile
 from libvt.graphics import GraphicsTracker, ImageMeta, ImagePlacement
 from libvt.input import KittyKeyboardStack
-from libvt.style import DEFAULT_STYLE, Hyperlink, Style
+from libvt.modes import Mode
+from libvt.status import ProgramStatus
+from libvt.style import DEFAULT_APPEARANCE, DEFAULT_STYLE, Appearance, Hyperlink, Style
+
+if t.TYPE_CHECKING:
+    from libvt.terminal import Snapshot
 
 _ITEM0 = operator.itemgetter(0)
 
@@ -936,6 +949,7 @@ class Screen:
         "_modify_other_keys",
         "_on_mutate",
         "_pending_wrap",
+        "_profile",
         "_rows",
         "_scrolled_total",
         "_tabstops",
@@ -958,12 +972,14 @@ class Screen:
         max_image_dimension: int = 10_000,
         is_alt: bool = False,
         top_margin_scrolls_to_history: bool = False,
+        profile: Profile = DEFAULT_PROFILE,
         on_mutate: collections.abc.Callable[[bool], None] | None = None,
     ) -> None:
         if rows < 1 or cols < 1:
             msg = f"rows and cols must be >= 1, got ({rows}, {cols})"
             raise ValueError(msg)
         self._cols = cols
+        self._profile: Profile = profile
         self._gen_counter: _RowGenCounter = _RowGenCounter()
         self._on_mutate = on_mutate
         self._rows: list[_Row] = [
@@ -1895,6 +1911,412 @@ class Screen:
         if self._gfx is not None:
             self._gfx.reset()
 
+    def blit(
+        self,
+        source: Snapshot | Screen | RegionView,
+        *,
+        top: int = 0,
+        left: int = 0,
+        src_top: int = 0,
+        src_left: int = 0,
+        rows: int | None = None,
+        cols: int | None = None,
+        preserve_wrap: bool = False,
+    ) -> None:
+        r"""Copy a rectangular 2D cell region from *source* onto this screen.
+
+        Copies packed 64-bit SGR attributes, grapheme strings,
+        :class:`~libvt._ucd.WidthRole`, ``OSC 8`` hyperlinks, and ``DECSCA``
+        protection without re-encoding ANSI sequences. Out-of-bounds source or
+        destination coordinates clip cleanly, split wide glyphs heal to narrow
+        blanks at clip boundaries, and source ``SPACER_HEAD`` soft-wrap markers
+        convert to narrow blanks. Rows overwritten up to ``cols`` clear
+        ``wrapped`` unless *preserve_wrap* is ``True`` on a full-width copy.
+
+        Parameters
+        ----------
+        source : Snapshot | Screen | RegionView
+            Source grid surface to copy cells from.
+        top : int, default 0
+            Destination zero-based top row offset (negative values clip).
+        left : int, default 0
+            Destination zero-based left column offset (negative values clip).
+        src_top : int, default 0
+            Source zero-based starting row offset.
+        src_left : int, default 0
+            Source zero-based starting column offset.
+        rows : int | None, optional
+            Maximum row count to copy; ``None`` copies ``source.rows - src_top``.
+        cols : int | None, optional
+            Maximum column count to copy; ``None`` copies ``source.cols - src_left``.
+        preserve_wrap : bool, default False
+            Preserve source ``wrapped`` flags when blitting full-width rows
+            (``dst_col == 0`` and ``width == self.cols == source_row.cols``).
+
+        Examples
+        --------
+        >>> from libvt.screen import Screen
+        >>> from libvt.terminal import Terminal
+        >>> pane = Terminal(rows=2, cols=6)
+        >>> pane.feed("日本!\r\nok".encode())
+        >>> canvas = Screen(rows=3, cols=10)
+        >>> canvas.blit(pane.committed, top=1, left=2)
+        >>> canvas.lines
+        ('', '  日本!', '  ok')
+        """
+        for label, val in (
+            ("top", top),
+            ("left", left),
+            ("src_top", src_top),
+            ("src_left", src_left),
+        ):
+            if isinstance(val, bool) or not isinstance(val, int):
+                msg = f"{label} must be int, got {type(val).__name__}"
+                raise TypeError(msg)
+        for label, opt_val in (("rows", rows), ("cols", cols)):
+            if opt_val is not None and (
+                isinstance(opt_val, bool) or not isinstance(opt_val, int)
+            ):
+                msg = f"{label} must be int or None, got {type(opt_val).__name__}"
+                raise TypeError(msg)
+
+        if isinstance(source, Screen):
+            src_rows: collections.abc.Sequence[RowLike] = source._rows
+            src_col_base = 0
+            src_cols = source._cols
+        elif isinstance(source, RegionView):
+            src_rows = source._rows
+            src_col_base = source._col_range.start
+            src_cols = len(source._col_range)
+        else:
+            from libvt.terminal import Snapshot as _Snapshot
+
+            if isinstance(source, _Snapshot):
+                src_rows = source._rows
+                src_col_base = 0
+                src_cols = source._cols
+            else:
+                msg = (
+                    "source must be Snapshot, Screen, or RegionView, got "
+                    f"{type(source).__name__}"
+                )
+                raise TypeError(msg)
+
+        src_h = len(src_rows)
+        dst_h = len(self._rows)
+        dst_w = self._cols
+        eff_rows = (src_h - src_top) if rows is None else rows
+        eff_cols = (src_cols - src_left) if cols is None else cols
+        if eff_rows <= 0 or eff_cols <= 0:
+            return
+
+        r_k0 = max(0, -top, -src_top)
+        r_k1 = min(eff_rows, dst_h - top, src_h - src_top)
+        c_j0 = max(0, -left, -src_left)
+        c_j1 = min(eff_cols, dst_w - left, src_cols - src_left)
+        if r_k0 >= r_k1 or c_j0 >= c_j1:
+            return
+
+        h = r_k1 - r_k0
+        w = c_j1 - c_j0
+        dst_r0 = top + r_k0
+        src_r0 = src_top + r_k0
+        dst_c0 = left + c_j0
+        dst_c1 = dst_c0 + w
+        raw_sc0 = src_col_base + src_left + c_j0
+
+        if self._on_mutate is not None:
+            self._on_mutate(False)
+
+        self_ids = {id(r) for r in self._rows}
+        raw_slice = src_rows[src_r0 : src_r0 + h]
+        src_slice: collections.abc.Sequence[RowLike] = (
+            [r.clone() if isinstance(r, _Row) else r for r in raw_slice]
+            if any(id(r) in self_ids for r in raw_slice)
+            else raw_slice
+        )
+
+        full_dst_width = dst_c0 == 0 and dst_c1 == dst_w and raw_sc0 == 0
+        for k in range(h):
+            dr = dst_r0 + k
+            src_r = src_slice[k]
+            self.heal_before_edit(dr, dst_c0, dst_c1)
+            dst_row = self._rows[dr]
+            if dst_c1 >= dst_w:
+                dst_row.wrapped = bool(
+                    preserve_wrap
+                    and full_dst_width
+                    and w == src_r.cols
+                    and src_r.wrapped
+                    and dr + 1 < dst_h
+                )
+            dst_row.blit_from(src_r, dst_col=dst_c0, src_col=raw_sc0, width=w)
+
+        if self._gfx is not None and self._gfx.has_sixels:
+            self._gfx.erase_sixel_rect(
+                row=dst_r0,
+                col=dst_c0,
+                rows=h,
+                cols=w,
+                scrolled_total=self._scrolled_total,
+                policy=self._profile.screen.sixel_erase_policy,
+            )
+
+    def put_text(
+        self,
+        row: int,
+        col: int,
+        text: str,
+        *,
+        style: Style = DEFAULT_STYLE,
+        hyperlink: Hyperlink | None = None,
+        max_cols: int | None = None,
+        profile: Profile | None = None,
+    ) -> int:
+        r"""Write display-width-aware *text* onto *row* starting at *col*.
+
+        Places narrow, wide, and combining grapheme clusters on a single row
+        without moving :attr:`cursor` or setting ``wrapped``, clipping negative
+        *col* offsets and healing split wide cells at start and end boundaries.
+
+        Parameters
+        ----------
+        row : int
+            Zero-based destination row index (out-of-range values return ``0``).
+        col : int
+            Zero-based starting column index (negative values left-clip).
+        text : str
+            Text to draw; control characters are skipped and wide clusters stop
+            before overflowing ``max_cols`` or ``cols``.
+        style : Style, default DEFAULT_STYLE
+            Cell SGR rendition applied to written clusters.
+        hyperlink : Hyperlink | None, optional
+            ``OSC 8`` hyperlink attached to written cells.
+        max_cols : int | None, optional
+            Maximum display columns to examine from *col*; ``None`` writes up to
+            ``cols - col``.
+        profile : Profile | None, optional
+            Compatibility profile used for grapheme display width; defaults to
+            this screen's profile.
+
+        Returns
+        -------
+        int
+            Number of visible destination columns written on ``0..cols``.
+
+        Examples
+        --------
+        >>> from libvt.screen import Screen
+        >>> from libvt.style import AnsiColor, Style
+        >>> scr = Screen(rows=1, cols=8)
+        >>> scr.put_text(0, 1, "日本ok", style=Style(fg=AnsiColor.GREEN), max_cols=5)
+        5
+        >>> scr.lines, scr[0, 1].style.fg
+        ((' 日本o',), <AnsiColor.GREEN: 2>)
+        """
+        if isinstance(row, bool) or not isinstance(row, int):
+            msg = f"row must be int, got {type(row).__name__}"
+            raise TypeError(msg)
+        if isinstance(col, bool) or not isinstance(col, int):
+            msg = f"col must be int, got {type(col).__name__}"
+            raise TypeError(msg)
+        if max_cols is not None and (
+            isinstance(max_cols, bool) or not isinstance(max_cols, int)
+        ):
+            msg = f"max_cols must be int or None, got {type(max_cols).__name__}"
+            raise TypeError(msg)
+
+        if row < 0 or row >= len(self._rows) or col >= self._cols or not text:
+            return 0
+        stop_col = self._cols if max_cols is None else min(self._cols, col + max_cols)
+        if stop_col <= 0 or (max_cols is not None and max_cols <= 0):
+            return 0
+
+        eff_profile = self._profile if profile is None else profile
+        pen_word = pack_pen_base(style)
+        cell_ext = make_cell_ext(style, hyperlink)
+        row_obj = self._rows[row]
+
+        if col >= 0 and SAFE_NARROW_BMP_RE.fullmatch(text) is not None:
+            avail = stop_col - col
+            if avail <= 0:
+                return 0
+            sub = text[:avail]
+            n = len(sub)
+            if self._on_mutate is not None:
+                self._on_mutate(False)
+            self.heal_before_edit(row, col, col + n)
+            row_obj.write_ascii_slice(col, sub, pen_word, cell_ext)
+            if self._gfx is not None and self._gfx.has_sixels:
+                self._gfx.erase_sixel_rect(
+                    row=row,
+                    col=col,
+                    rows=1,
+                    cols=n,
+                    scrolled_total=self._scrolled_total,
+                    policy=eff_profile.screen.sixel_erase_policy,
+                )
+            return n
+
+        start_c = max(0, col)
+        clusters: list[tuple[str, int]] = []
+        pos = col
+        skip_clipped_combining = False
+        for cluster in segment_graphemes(text):
+            cp0 = ord(cluster[0])
+            if cp0 < 0x20 or 0x7F <= cp0 <= 0x9F:
+                continue
+            cw = display_width(cluster, profile=eff_profile)
+            if cw == 0:
+                if not skip_clipped_combining and clusters:
+                    prev_cl, prev_cw = clusters[-1]
+                    clusters[-1] = (prev_cl + cluster, prev_cw)
+                continue
+            if pos < 0:
+                if pos + cw <= 0:
+                    pos += cw
+                    skip_clipped_combining = True
+                    continue
+                # Wide glyph straddling -1..0 clips its right half to a blank at 0.
+                if stop_col < 1:
+                    break
+                clusters.append((" ", 1))
+                pos = 1
+                skip_clipped_combining = True
+                continue
+            skip_clipped_combining = False
+            if pos + cw > stop_col:
+                break
+            clusters.append((cluster, cw))
+            pos += cw
+
+        cols_written = pos - start_c
+        if cols_written <= 0 or not clusters:
+            return 0
+
+        if self._on_mutate is not None:
+            self._on_mutate(False)
+        self.heal_before_edit(row, start_c, start_c + cols_written)
+        cur_c = start_c
+        for cluster, cw in clusters:
+            if cw == 2:
+                row_obj.write_wide(cur_c, cluster, pen_word, cell_ext)
+                cur_c += 2
+            else:
+                row_obj.write_narrow(cur_c, cluster, pen_word, cell_ext)
+                cur_c += 1
+        if self._gfx is not None and self._gfx.has_sixels:
+            self._gfx.erase_sixel_rect(
+                row=row,
+                col=start_c,
+                rows=1,
+                cols=cols_written,
+                scrolled_total=self._scrolled_total,
+                policy=eff_profile.screen.sixel_erase_policy,
+            )
+        return cols_written
+
+    def snapshot(
+        self,
+        *,
+        cursor: Cursor | None = None,
+        title: str = "",
+        cwd: str = "",
+        cwd_uri: str = "",
+        modes: frozenset[Mode] = frozenset(),
+        active_is_alt: bool = False,
+        appearance: Appearance | None = None,
+        program_status: ProgramStatus | None = None,
+        program_statuses: collections.abc.Mapping[str, ProgramStatus] | None = None,
+        generation: int | None = None,
+        profile: Profile | None = None,
+    ) -> Snapshot:
+        r"""Freeze this screen into an immutable :class:`~libvt.terminal.Snapshot`.
+
+        Clones visible viewport rows and CoW scrollback blocks so subsequent
+        edits on this :class:`Screen` never mutate the returned snapshot.
+
+        Parameters
+        ----------
+        cursor : Cursor | None, optional
+            Explicit cursor state for the snapshot; defaults to
+            :attr:`~libvt.screen.Screen.cursor`.
+        title : str, default ""
+            Window title metadata stored on the snapshot.
+        cwd : str, default ""
+            Working directory path stored on the snapshot.
+        cwd_uri : str, default ""
+            Raw ``OSC 7`` / ``OSC 9;9`` working directory URI.
+        modes : frozenset[Mode], optional
+            Enabled ANSI and DEC private modes stored on the snapshot.
+        active_is_alt : bool, default False
+            Whether the snapshot marks the alternate screen active (omitting
+            primary scrollback when ``True``).
+        appearance : Appearance | None, optional
+            Theme scheme, default RGBs, palette overrides, and reverse-video
+            state; inferred from *modes* when ``None``.
+        program_status : ProgramStatus | None, optional
+            Highest-urgency ``OSC 7501`` / ``OSC 9;4`` status record.
+        program_statuses : Mapping[str, ProgramStatus] | None, optional
+            Active ``OSC 7501`` task records keyed by ``id``.
+        generation : int | None, optional
+            Explicit generation watermark; defaults to the row mutation counter.
+        profile : Profile | None, optional
+            Terminal compatibility profile stored on the snapshot; defaults to
+            this screen's profile.
+
+        Returns
+        -------
+        Snapshot
+            Point-in-time immutable screen capture.
+
+        Examples
+        --------
+        >>> from libvt.screen import Cursor, Screen
+        >>> scr = Screen(rows=2, cols=8)
+        >>> _ = scr.put_text(0, 0, "ready")
+        >>> snap = scr.snapshot(cursor=Cursor(row=0, col=5))
+        >>> _ = scr.put_text(0, 0, "later")
+        >>> snap.lines, (snap.cursor.row, snap.cursor.col)
+        (('ready', ''), (0, 5))
+        """
+        from libvt.terminal import _make_snapshot
+
+        eff_cursor = self.cursor if cursor is None else cursor
+        eff_modes = frozenset(modes)
+        eff_app = (
+            (
+                Appearance(reverse_video=True)
+                if Mode.DECSCNM in eff_modes
+                else DEFAULT_APPEARANCE
+            )
+            if appearance is None
+            else appearance
+        )
+        return _make_snapshot(
+            rows=tuple(r.clone() for r in self._rows),
+            history=(
+                _EMPTY_FROZEN_HISTORY if active_is_alt else self._history.freeze()
+            ),
+            cols=self._cols,
+            cursor=eff_cursor,
+            title=title,
+            cwd=cwd,
+            cwd_uri=cwd_uri,
+            modes=eff_modes,
+            active_is_alt=active_is_alt,
+            prompt_zones=(),
+            program_status=program_status,
+            program_statuses={} if program_statuses is None else program_statuses,
+            generation=self._gen_counter.value if generation is None else generation,
+            appearance=eff_app,
+            images=self.images,
+            placements=self.placements,
+            scrolled_total=0 if active_is_alt else self._scrolled_total,
+            evicted_total=0 if active_is_alt else self._evicted_total,
+            profile=self._profile if profile is None else profile,
+        )
+
 
 class ScreenSet:
     """Dual primary and alternate (``?1049``) screen pair."""
@@ -1913,6 +2335,7 @@ class ScreenSet:
         max_placements: int = 1_024,
         max_image_dimension: int = 10_000,
         top_margin_scrolls_to_history: bool = False,
+        profile: Profile = DEFAULT_PROFILE,
         on_mutate: collections.abc.Callable[[bool], None] | None = None,
     ) -> None:
         counter = _RowGenCounter()
@@ -1928,6 +2351,7 @@ class ScreenSet:
             max_placements=max_placements,
             max_image_dimension=max_image_dimension,
             top_margin_scrolls_to_history=top_margin_scrolls_to_history,
+            profile=profile,
             on_mutate=on_mutate,
         )
         self.primary._bind_counter(counter)
@@ -1941,6 +2365,7 @@ class ScreenSet:
             max_placements=max_placements,
             max_image_dimension=max_image_dimension,
             is_alt=True,
+            profile=profile,
             on_mutate=on_mutate,
         )
         self.alternate._bind_counter(counter)
