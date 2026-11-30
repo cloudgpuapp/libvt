@@ -45,21 +45,26 @@ breaking API changes; pin `libvt>=0.0.1a4,<0.1` while the package is pre-1.0.
 
 Each call to [`feed()`][feed] updates the screen. Read live text and cursor
 coordinates directly, or capture an immutable [`Snapshot`][committed] that holds
-the last completed frame during `?2026` synchronized redraws and pages backward
-through scrollback with [`viewport()`][viewport]:
+the last completed frame during synchronized redraws (`?2026`) and pages
+backward through scrollback with [`viewport()`][viewport]:
 
 ```python
 >>> import libvt
+>>> from libvt.testing import serialize_vt_snapshot
 >>> term = libvt.Terminal(rows=2, cols=20)
 >>> term.feed(b"booting\r\nLoading 10%")
->>> term.feed(b"\r\x1b[2KLoading 20%\r\ndone")
+>>> term.feed(b"\r\x1b[2K\x1b[1;32mLoading 20%\x1b[0m\r\ndone")
 >>> snap = term.committed
->>> snap.lines
-('Loading 20%', 'done')
+>>> print(serialize_vt_snapshot(snap))
+size=20x2 cursor=(1,4,vis=True) alt=False modes=[]
+┌────────────────────┐
+│Loading 20%         │
+│done                │
+└────────────────────┘
+styles:
+  r0[0..11]: bold fg=green
 >>> snap.viewport(offset=1).lines
 ('booting', 'Loading 20%')
->>> snap.cursor.row, snap.cursor.col
-(1, 4)
 ```
 
 ### Assert screen boxes inline

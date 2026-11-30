@@ -219,10 +219,15 @@ type SyncView = t.Literal["working", "committed"]
 class ResyncReason(enum.StrEnum):
     """Reason :meth:`Terminal.changes_since` emitted a full resynchronization."""
 
+    #: Incremental delta; cached consumer state remains valid.
     NONE = "none"
+    #: No prior :class:`SyncToken` was supplied (`token=None`).
     INITIAL = "initial"
+    #: Token belonged to another :class:`Terminal` or different ``view``.
     TERMINAL_MISMATCH = "terminal_mismatch"
+    #: Terminal resized, reset, or switched state across an epoch boundary.
     EPOCH_CHANGED = "epoch_changed"
+    #: Scrollback evicted rows older than the caller's previous watermark.
     HISTORY_EVICTED = "history_evicted"
 
 
@@ -253,11 +258,21 @@ def _make_sync_token(state: _SyncState) -> SyncToken:
 
 
 class SyncToken:
-    """Opaque per-:class:`Terminal` watermark passed to :meth:`Terminal.changes_since`.
+    r"""Opaque per-:class:`Terminal` watermark passed to :meth:`Terminal.changes_since`.
 
     Compare tokens with ``==`` and store them in sets or dictionaries via
     :func:`hash`; obtain instances from :meth:`Terminal.sync_token` or
     :attr:`ScreenDelta.token`.
+
+    Examples
+    --------
+    >>> from libvt.terminal import Terminal
+    >>> term = Terminal(rows=2, cols=12)
+    >>> tok0 = term.sync_token()
+    >>> term.feed(b"status: ok")
+    >>> delta = term.changes_since(tok0)
+    >>> delta.dirty_rows, delta.snapshot.lines
+    ((0,), ('status: ok', ''))
     """
 
     __slots__ = ("_state",)
@@ -391,7 +406,7 @@ class ScreenDelta:
         )
 
     def apply_lines(self, history: list[str], viewport: list[str]) -> None:
-        """Apply this delta in place to mutable *history* and *viewport* line lists.
+        r"""Apply this delta in place to mutable *history* and *viewport* line lists.
 
         Parameters
         ----------
@@ -399,6 +414,18 @@ class ScreenDelta:
             Cached scrollback text lines maintained by the consumer.
         viewport : list[str]
             Cached visible-viewport text lines maintained by the consumer.
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> term = Terminal(rows=2, cols=10)
+        >>> hist, view = [], []
+        >>> d0 = term.changes_since(None)
+        >>> d0.apply_lines(hist, view)
+        >>> term.feed(b"row 1\r\nrow 2\r\nrow 3")
+        >>> term.changes_since(d0.token).apply_lines(hist, view)
+        >>> hist, view
+        (['row 1'], ['row 2', 'row 3'])
         """
         if self.full_resync or len(viewport) != self.snapshot.rows:
             history[:] = [r.text for r in self.snapshot.history]
@@ -449,11 +476,17 @@ class ScreenDelta:
 class StopOn(enum.IntFlag):
     """Boundary conditions for :meth:`Terminal.feed_until`."""
 
+    #: No boundary condition matched yet.
     NONE = 0
+    #: Reached the end of the supplied input buffer.
     EOF = 1
+    #: Parser returned to ``GROUND`` state after an escape/control sequence.
     GROUND = 2
+    #: Entered DEC ``?2026`` synchronized output (``CSI ? 2026 h``).
     SYNC_START = 4
+    #: Completed DEC ``?2026`` synchronized output (``CSI ? 2026 l``).
     SYNC_END = 8
+    #: Recorded an ``OSC 133`` semantic shell prompt mark.
     PROMPT_MARK = 16
 
 
@@ -476,13 +509,26 @@ class StepResult:
 class OutputFormat(enum.StrEnum):
     """Export target formats supported by :class:`Formatter`."""
 
+    #: Right-trimmed plain text without escape sequences.
     PLAIN = "plain"
+    #: Reconstructable ANSI/DEC VT escape stream preserving SGR and modes.
     VT = "vt"
+    #: Self-contained ``<pre>`` HTML fragment with ``<span>`` SGR styling.
     HTML = "html"
 
 
 class FlightRecorder:
-    """Bounded raw-byte ring buffer capturing recent VT traffic for diagnostics."""
+    r"""Bounded raw-byte ring buffer capturing recent VT traffic for diagnostics.
+
+    Examples
+    --------
+    >>> from libvt.terminal import FlightRecorder, Terminal
+    >>> rec = FlightRecorder(max_bytes=128)
+    >>> term = Terminal(rows=2, cols=10, recorder=rec)
+    >>> term.feed(b"\x1b[1;32mREADY\x1b[0m")
+    >>> rec.total_bytes, rec.tail()
+    (16, b'\x1b[1;32mREADY\x1b[0m')
+    """
 
     __slots__ = ("_buf", "_max_bytes", "_total_bytes")
 
@@ -620,10 +666,19 @@ def _make_snapshot(
 
 
 class Snapshot:
-    """Immutable point-in-time capture of terminal screen, history, and metadata.
+    r"""Immutable point-in-time capture of terminal screen, history, and metadata.
 
-    Obtain instances via :meth:`Terminal.snapshot` or
-    :attr:`Terminal.committed`.
+    Obtain instances via :attr:`Terminal.committed` (tear-free across ``?2026``
+    synchronized frames) or :meth:`Terminal.snapshot` (immediate working
+    buffer). Once captured, a ``Snapshot`` never mutates when later bytes
+    arrive on the :class:`Terminal` and can be shared across threads without
+    locking.
+
+    Index ``snap[row]`` for a :class:`~libvt.screen.RowView`, ``snap[row, col]``
+    for an immutable :class:`~libvt.screen.Cell`, or ``snap[r0:r1, c0:c1]`` for
+    a rectangular :class:`~libvt.screen.RegionView`. Render a visual grid box
+    with :func:`~libvt.testing.format_screen_box` or include header metadata and
+    ``SGR`` spans with :func:`~libvt.testing.serialize_vt_snapshot`.
 
     Attributes
     ----------
@@ -655,6 +710,25 @@ class Snapshot:
         Read-only mapping of stored ``SIXEL`` / Kitty :class:`ImageMeta` items.
     placements : tuple[ImagePlacement, ...]
         Immutable active + scrollback :class:`ImagePlacement` records.
+
+    Examples
+    --------
+    >>> from libvt.terminal import Terminal
+    >>> from libvt.testing import serialize_vt_snapshot
+    >>> term = Terminal(rows=2, cols=14)
+    >>> term.feed(b"\x1b[1;32mREADY\x1b[0m  api\r\n\x1b[7m> worker\x1b[0m")
+    >>> snap = term.committed
+    >>> print(serialize_vt_snapshot(snap))
+    size=14x2 cursor=(1,8,vis=True) alt=False modes=[]
+    ┌──────────────┐
+    │READY  api    │
+    │> worker      │
+    └──────────────┘
+    styles:
+      r0[0..5]: bold fg=green
+      r1[0..8]: reverse
+    >>> snap[0, 0].text, snap[0, 0].style.bold, snap[1, 0].style.reverse
+    ('R', True, True)
     """
 
     __slots__ = (
@@ -715,26 +789,54 @@ class Snapshot:
 
     @property
     def rows(self) -> int:
-        """Return snapshot height in rows."""
+        """Return snapshot height in rows.
+
+        Examples
+        --------
+        >>> Terminal(rows=3, cols=10).committed.rows
+        3
+        """
         return len(self._rows)
 
     @property
     def cols(self) -> int:
-        """Return snapshot width in columns."""
+        """Return snapshot width in columns.
+
+        Examples
+        --------
+        >>> Terminal(rows=3, cols=10).committed.cols
+        10
+        """
         return self._cols
 
     @property
     def scrolled_total(self) -> int:
-        """Return monotonic count of rows scrolled off the active screen's top."""
+        r"""Return monotonic count of rows scrolled off the active screen's top.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=2, cols=8)
+        >>> term.feed(b"a\r\nb\r\nc")
+        >>> term.committed.scrolled_total
+        1
+        """
         return self._scrolled_total
 
     @property
     def evicted_total(self) -> int:
-        """Return count of scrollback rows evicted from the active screen."""
+        r"""Return count of scrollback rows evicted from the active screen.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=1, cols=8, scrollback=1)
+        >>> term.feed(b"a\r\nb\r\nc")
+        >>> term.committed.evicted_total
+        1
+        """
         return self._evicted_total
 
     def viewport_row(self, abs_row: int) -> int | None:
-        """Return zero-based viewport row for *abs_row*, or ``None``.
+        r"""Return zero-based viewport row for *abs_row*, or ``None``.
 
         Parameters
         ----------
@@ -748,6 +850,14 @@ class Snapshot:
         int | None
             ``0 <= row < rows`` when *abs_row* is visible in this snapshot's
             active viewport, else ``None``.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=2, cols=8)
+        >>> term.feed(b"r0\r\nr1\r\nr2")
+        >>> snap = term.committed
+        >>> snap.viewport_row(0), snap.viewport_row(1), snap.viewport_row(2)
+        (None, 0, 1)
         """
         if isinstance(abs_row, bool) or not isinstance(abs_row, int):
             msg = f"abs_row must be int, got {type(abs_row).__name__}"
@@ -758,7 +868,7 @@ class Snapshot:
         return None
 
     def at_abs(self, abs_row: int) -> RowView:
-        """Return :class:`~libvt.screen.RowView` at *abs_row* in history or viewport.
+        r"""Return :class:`~libvt.screen.RowView` at *abs_row* in history or viewport.
 
         Parameters
         ----------
@@ -774,6 +884,14 @@ class Snapshot:
         ------
         IndexError
             When *abs_row* has been evicted from history or is out of range.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=2, cols=8)
+        >>> term.feed(b"hist\r\nvis1\r\nvis2")
+        >>> snap = term.committed
+        >>> snap.at_abs(0).text, snap.at_abs(2).text
+        ('hist', 'vis2')
         """
         if isinstance(abs_row, bool) or not isinstance(abs_row, int):
             msg = f"abs_row must be int, got {type(abs_row).__name__}"
@@ -798,11 +916,19 @@ class Snapshot:
 
     @property
     def history(self) -> collections.abc.Sequence[RowView]:
-        """Return ``O(1)`` immutable :class:`RowView` sequence over scrollback rows."""
+        r"""Return ``O(1)`` immutable :class:`RowView` sequence over scrollback rows.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=1, cols=10)
+        >>> term.feed(b"first\r\nsecond")
+        >>> [row.text for row in term.committed.history]
+        ['first']
+        """
         return _HistoryView(self._history, cols=self._cols)
 
     def viewport(self, offset: int = 0) -> RegionView:
-        """Return a ``(rows, cols)`` :class:`~libvt.screen.RegionView` at *offset*.
+        r"""Return a ``(rows, cols)`` :class:`~libvt.screen.RegionView` at *offset*.
 
         Parameters
         ----------
@@ -827,6 +953,19 @@ class Snapshot:
             If *offset* is not an ``int`` (or is a ``bool``).
         ValueError
             If *offset* is negative.
+
+        Examples
+        --------
+        >>> from libvt.testing import serialize_vt_snapshot
+        >>> term = Terminal(rows=2, cols=10)
+        >>> term.feed(b"line 1\r\nline 2\r\nline 3")
+        >>> snap = term.committed
+        >>> print(serialize_vt_snapshot(snap.viewport(offset=1)))
+        size=10x2 region=True
+        ┌──────────┐
+        │line 1    │
+        │line 2    │
+        └──────────┘
         """
         if isinstance(offset, bool) or not isinstance(offset, int):
             msg = f"offset must be int, got {type(offset).__name__}"
@@ -860,18 +999,42 @@ class Snapshot:
 
     @property
     def lines(self) -> tuple[str, ...]:
-        """Return right-trimmed text for every visible row in the snapshot."""
+        r"""Return visible row text with unwritten trailing blank cells omitted.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=2, cols=8)
+        >>> term.feed(b"ok")
+        >>> term.committed.lines
+        ('ok', '')
+        """
         return tuple(r.rstrip_text() for r in self._rows)
 
     @property
     def display_lines(self) -> tuple[str, ...]:
-        """Return space-padded text of width ``cols`` for every visible row."""
+        r"""Return space-padded text of width ``cols`` for every visible row.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=2, cols=6)
+        >>> term.feed(b"ok")
+        >>> term.committed.display_lines
+        ('ok    ', '      ')
+        """
         cols = self._cols
         return tuple(_format_display_row(r, 0, cols) for r in self._rows)
 
     @property
     def text(self) -> str:
-        """Return visible snapshot text with trailing blank rows omitted."""
+        r"""Return visible snapshot text with trailing blank rows omitted.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=3, cols=8)
+        >>> term.feed(b"top\r\nnext")
+        >>> term.committed.text
+        'top\nnext'
+        """
         return format_rows_text(self._rows)
 
     @t.overload
@@ -896,7 +1059,18 @@ class Snapshot:
         self,
         key: int | slice | tuple[slice | int, slice | int],
     ) -> RowView | Cell | RegionView:
-        """Index a row, single ``(row, col)`` cell, or 2D region view."""
+        r"""Index a row, single ``(row, col)`` cell, or 2D region view.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=2, cols=8)
+        >>> term.feed(b"\x1b[1mAB\x1b[0mCD\r\nEFGH")
+        >>> snap = term.committed
+        >>> snap[0, 1].text, snap[0, 1].style.bold
+        ('B', True)
+        >>> snap[0:2, 1:3].lines
+        ('BC', 'FG')
+        """
         return slice_grid(self._rows, self._cols, key)
 
     def format(
@@ -906,7 +1080,33 @@ class Snapshot:
         policy: Policy = DEFAULT_POLICY,
         profile: Profile = DEFAULT_PROFILE,
     ) -> str:
-        """Render this snapshot using :class:`Formatter`."""
+        r"""Render this snapshot using :class:`Formatter`.
+
+        Parameters
+        ----------
+        output_format : OutputFormat, default OutputFormat.PLAIN
+            Target export representation (``PLAIN``, ``VT``, or ``HTML``).
+        policy : Policy, optional
+            URI and sequence policy applied when exporting hyperlinks or VT.
+        profile : Profile, optional
+            Terminal profile governing width rules during export.
+
+        Returns
+        -------
+        str
+            Formatted plain text, ANSI/DEC VT stream, or ``<pre>`` HTML block.
+
+        Examples
+        --------
+        >>> from libvt.terminal import OutputFormat, Terminal
+        >>> term = Terminal(rows=1, cols=8)
+        >>> term.feed(b"\x1b[1;32mOK\x1b[0m")
+        >>> snap = term.committed
+        >>> snap.format(OutputFormat.PLAIN)
+        'OK'
+        >>> "<span" in snap.format(OutputFormat.HTML)
+        True
+        """
         return Formatter(
             output_format,
             policy=policy,
@@ -914,7 +1114,23 @@ class Snapshot:
         ).format_snapshot(self)
 
     def to_dict(self) -> dict[str, t.Any]:
-        """Serialize snapshot state into a deterministic JSON-compatible dict."""
+        r"""Serialize snapshot state into a deterministic JSON-compatible dict.
+
+        Returns
+        -------
+        dict[str, Any]
+            JSON-serializable dictionary of dimensions, ``lines``,
+            ``history_lines``, ``cursor``, ``modes``, ``appearance``,
+            ``program_status``, and ``placements``.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=2, cols=8)
+        >>> term.feed(b"\x1b]2;ci\x07pass")
+        >>> data = term.committed.to_dict()
+        >>> data["title"], data["lines"], data["cursor"]["col"]
+        ('ci', ['pass', ''], 4)
+        """
         return {
             "rows": self.rows,
             "cols": self.cols,
@@ -1041,7 +1257,16 @@ def _is_safe_uri(uri: str) -> bool:
 
 
 class Formatter:
-    """Serialize a :class:`Snapshot` or :class:`Terminal` to text, VT, or HTML."""
+    r"""Serialize a :class:`Snapshot` or :class:`Terminal` to text, VT, or HTML.
+
+    Examples
+    --------
+    >>> from libvt.terminal import Formatter, OutputFormat, Terminal
+    >>> term = Terminal(rows=1, cols=8)
+    >>> term.feed(b"\x1b[31mERR\x1b[0m")
+    >>> Formatter(OutputFormat.PLAIN).format_snapshot(term.committed)
+    'ERR'
+    """
 
     __slots__ = ("output_format", "policy", "profile")
 
@@ -1783,13 +2008,28 @@ def _validate_rgb_triplet(
 
 
 class Terminal:
-    """Headless terminal emulator over a streaming VT500 parser.
+    r"""Headless terminal emulator over a streaming VT500 parser.
 
     Every method call and attribute read on a :class:`Terminal` instance
     (including capturing state via :meth:`snapshot` or :attr:`committed`)
     belongs to a single owning thread or ``asyncio`` event loop unless
     externally synchronized. Returned :class:`Snapshot` values are immutable
     and safe to pass across threads without locking.
+
+    Examples
+    --------
+    >>> from libvt.terminal import Terminal
+    >>> from libvt.testing import serialize_vt_snapshot
+    >>> term = Terminal(rows=2, cols=16)
+    >>> term.feed(b"\x1b[1;32mBUILD\x1b[0m ok\r\n2 passed")
+    >>> print(serialize_vt_snapshot(term.committed))
+    size=16x2 cursor=(1,8,vis=True) alt=False modes=[]
+    ┌────────────────┐
+    │BUILD ok        │
+    │2 passed        │
+    └────────────────┘
+    styles:
+      r0[0..5]: bold fg=green
     """
 
     def __init__(
@@ -2409,7 +2649,33 @@ class Terminal:
 
     @property
     def committed(self) -> Snapshot:
-        """Return tear-free committed :class:`Snapshot` respecting ``?2026`` hold."""
+        r"""Return tear-free committed :class:`Snapshot` respecting ``?2026`` hold.
+
+        While DEC mode ``?2026`` synchronized output is active
+        (``CSI ? 2026 h`` … ``CSI ? 2026 l``), ``committed`` retains the frame
+        captured when ``?2026`` opened so observers and renderers never see
+        half-erased screens. Outside ``?2026`` blocks, ``committed`` returns
+        the same immutable :class:`Snapshot` as :meth:`snapshot`.
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> from libvt.testing import format_screen_box
+        >>> term = Terminal(rows=2, cols=14)
+        >>> term.feed(b"frame 1\r\nready")
+        >>> term.feed(b"\x1b[?2026h\x1b[2J\x1b[Hredrawing...")
+        >>> print(format_screen_box(term.committed))
+        ┌──────────────┐
+        │frame 1       │
+        │ready         │
+        └──────────────┘
+        >>> term.feed(b"\r\x1b[2Kframe 2\r\ndone\x1b[?2026l")
+        >>> print(format_screen_box(term.committed))
+        ┌──────────────┐
+        │frame 2       │
+        │done          │
+        └──────────────┘
+        """
         if self._sync_hold_pending:
             self._ensure_sync_snapshot()
         if self._held_snapshot is not None:
@@ -2500,7 +2766,7 @@ class Terminal:
             self._sync_hold_pending = False
 
     def sync_token(self, *, view: SyncView = "committed") -> SyncToken:
-        """Return an immutable watermark token for :meth:`changes_since`.
+        r"""Return an immutable watermark token for :meth:`changes_since`.
 
         Parameters
         ----------
@@ -2513,6 +2779,13 @@ class Terminal:
         SyncToken
             Opaque watermark capturing current state without mutating the
             terminal.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=2, cols=10)
+        >>> tok = term.sync_token()
+        >>> term.changes_since(tok).has_changes
+        False
         """
         if view == "committed":
             if self._sync_hold_pending:
@@ -2527,7 +2800,7 @@ class Terminal:
         *,
         view: SyncView = "committed",
     ) -> ScreenDelta:
-        """Compute incremental changes relative to *token* without mutating state.
+        r"""Compute incremental changes relative to *token* without mutating state.
 
         Parameters
         ----------
@@ -2541,6 +2814,16 @@ class Terminal:
         -------
         ScreenDelta
             Incremental row/scrollback delta or full resynchronization record.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=2, cols=12)
+        >>> term.feed(b"row 0\r\nrow 1")
+        >>> tok = term.sync_token()
+        >>> term.feed(b"\x1b[2;1Hupdated")
+        >>> delta = term.changes_since(tok)
+        >>> delta.dirty_rows, delta.snapshot.lines
+        ((1,), ('row 0', 'updated'))
         """
         cur_snap = self.committed if view == "committed" else self.snapshot()
         cur_tok = self.sync_token(view=view)
@@ -2654,7 +2937,45 @@ class Terminal:
         )
 
     def snapshot(self) -> Snapshot:
-        """Capture an immutable :class:`Snapshot` of live terminal state."""
+        r"""Capture an immutable :class:`Snapshot` of the live working buffer.
+
+        Freezes active viewport rows, RLE scrollback history, cursor state,
+        enabled ANSI/DEC modes, ``OSC 133`` prompt zones, ``OSC 7501`` program
+        status, and graphics placements. Repeated calls without intervening
+        mutations return the cached ``Snapshot`` in ``O(1)``.
+
+        Unlike :attr:`committed`, ``snapshot()`` reads the live buffer even
+        while DEC mode ``?2026`` synchronized output is open; prefer
+        :attr:`committed` when observing completed frames.
+
+        Returns
+        -------
+        Snapshot
+            Immutable snapshot unaffected by subsequent
+            :meth:`~libvt.terminal.Terminal.feed` calls.
+
+        Examples
+        --------
+        >>> from libvt.terminal import Terminal
+        >>> from libvt.testing import format_screen_box, serialize_vt_snapshot
+        >>> term = Terminal(rows=2, cols=14)
+        >>> term.feed(b"\x1b[1;36mINFO\x1b[0m listening\r\nport=8000")
+        >>> snap = term.snapshot()
+        >>> term.feed(b"\x1b[2J\x1b[Hshutdown")
+        >>> print(serialize_vt_snapshot(snap))
+        size=14x2 cursor=(1,9,vis=True) alt=False modes=[]
+        ┌──────────────┐
+        │INFO listening│
+        │port=8000     │
+        └──────────────┘
+        styles:
+          r0[0..4]: bold fg=cyan
+        >>> print(format_screen_box(term.snapshot()))
+        ┌──────────────┐
+        │shutdown      │
+        │              │
+        └──────────────┘
+        """
         cur_row_gen = self._screens._row_gen
         if (
             self._cached_snapshot is not None
@@ -2716,7 +3037,25 @@ class Terminal:
             self._emit_event(UnhandledSequence(kind=kind, summary=summary))
 
     def drain_events(self) -> tuple[Event, ...]:
-        """Return and clear buffered ``Event`` records from :mod:`libvt.events`."""
+        r"""Return and clear buffered ``Event`` records from :mod:`libvt.events`.
+
+        Buffers events only when the terminal was constructed with
+        ``record_events=True``.
+
+        Returns
+        -------
+        tuple[Event, ...]
+            Buffered events in emission order.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=2, cols=10, record_events=True)
+        >>> term.feed(b"\x1b]2;editor\x07\x07")
+        >>> [type(ev).__name__ for ev in term.drain_events()]
+        ['TitleChanged', 'Bell']
+        >>> term.drain_events()
+        ()
+        """
         if not self._events:
             return ()
         out = tuple(self._events)
@@ -2725,7 +3064,28 @@ class Terminal:
         return out
 
     def drain_replies(self) -> bytes:
-        """Return and clear buffered terminal reply bytes."""
+        r"""Return and clear buffered terminal reply bytes.
+
+        Automatic query responses (such as ``DSR`` cursor position reports)
+        populate this buffer only when ``Policy(emit_replies=True)`` is set;
+        explicit :meth:`enqueue_reply` payloads buffer unconditionally when
+        ``on_pty_write`` is unset.
+
+        Returns
+        -------
+        bytes
+            Concatenated outbound PTY response bytes.
+
+        Examples
+        --------
+        >>> from libvt.config import Policy
+        >>> term = Terminal(rows=2, cols=10, policy=Policy(emit_replies=True))
+        >>> term.feed(b"abc\x1b[6n")
+        >>> term.drain_replies()
+        b'\x1b[1;4R'
+        >>> term.drain_replies()
+        b''
+        """
         if not self._replies:
             return b""
         out = bytes(self._replies)
@@ -2777,7 +3137,16 @@ class Terminal:
                 self._on_reply_queued()
 
     def encode(self, event: InputEvent, /) -> bytes:
-        """Encode *event* into outbound PTY bytes using active terminal modes."""
+        r"""Encode *event* into outbound PTY bytes using active terminal modes.
+
+        Examples
+        --------
+        >>> from libvt.input import KeyEvent
+        >>> term = Terminal(rows=2, cols=10)
+        >>> term.feed(b"\x1b[?1h")
+        >>> term.encode(KeyEvent("up"))
+        b'\x1bOA'
+        """
         return encode_input(
             event,
             modes=self._modes,
@@ -2792,10 +3161,19 @@ class Terminal:
         self,
         sync_generation: int | None = None,
     ) -> bool:
-        """Release a stalled ``?2026`` hold when *sync_generation* matches.
+        r"""Release a stalled ``?2026`` hold when *sync_generation* matches.
 
         Returns ``True`` if an active ``?2026`` batch was expired, or ``False``
         when ``?2026`` was already inactive or belonged to a newer batch.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=1, cols=12)
+        >>> term.feed(b"old\x1b[?2026h\rnew")
+        >>> term.committed.lines
+        ('old',)
+        >>> term.expire_synchronized_output(), term.committed.lines
+        (True, ('new',))
         """
         if not self.synchronized:
             return False
@@ -2887,7 +3265,20 @@ class Terminal:
         cols: int,
         reflow: bool | None = None,
     ) -> None:
-        """Resize terminal screens to ``(rows, cols)``."""
+        r"""Resize terminal screens to ``(rows, cols)``.
+
+        Examples
+        --------
+        >>> from libvt.testing import format_screen_box
+        >>> term = Terminal(rows=2, cols=6)
+        >>> term.feed(b"hello world")
+        >>> term.resize(rows=2, cols=12)
+        >>> print(format_screen_box(term.committed))
+        ┌────────────┐
+        │hello world │
+        │            │
+        └────────────┘
+        """
         if isinstance(rows, bool) or isinstance(cols, bool) or rows < 1 or cols < 1:
             msg = f"rows and cols must be >= 1, got ({rows!r}, {cols!r})"
             raise ValueError(msg)
@@ -3220,7 +3611,19 @@ class Terminal:
         self.feed(text.encode("utf-8"))
 
     def feed(self, data: collections.abc.Buffer, /) -> None:
-        """Consume all bytes in *data*, updating terminal state in place."""
+        r"""Consume all bytes in *data*, updating terminal state in place.
+
+        Examples
+        --------
+        >>> from libvt.testing import format_screen_box
+        >>> term = Terminal(rows=2, cols=10)
+        >>> term.feed(b"line 1\r\nline 2")
+        >>> print(format_screen_box(term.committed))
+        ┌──────────┐
+        │line 1    │
+        │line 2    │
+        └──────────┘
+        """
         mv = memoryview(data)
         if not mv:
             return
@@ -3236,7 +3639,17 @@ class Terminal:
         offset: int = 0,
         stop: StopOn = StopOn.EOF | StopOn.SYNC_END,
     ) -> StepResult:
-        """Feed bytes starting at *offset* until a *stop* boundary occurs."""
+        r"""Feed bytes starting at *offset* until a *stop* boundary occurs.
+
+        Examples
+        --------
+        >>> from libvt.terminal import StopOn, Terminal
+        >>> term = Terminal(rows=1, cols=12)
+        >>> buf = b"\x1b[?2026hframe 1\x1b[?2026ltrailing"
+        >>> step = term.feed_until(buf, stop=StopOn.SYNC_END)
+        >>> step.stopped_on == StopOn.SYNC_END, term.committed.lines, buf[step.offset:]
+        (True, ('frame 1',), b'trailing')
+        """
         mv = memoryview(data).cast("B")
         n = len(mv)
         if offset < 0 or offset > n:
@@ -6696,7 +7109,14 @@ def render(
     profile: Profile = DEFAULT_PROFILE,
     newline_mode: bool = False,
 ) -> str:
-    """Emulate *data* on a fresh ``(rows, cols)`` terminal and return ``text``."""
+    r"""Emulate *data* on a fresh ``(rows, cols)`` terminal and return ``text``.
+
+    Examples
+    --------
+    >>> import libvt
+    >>> libvt.render(b"loading 10%\r\x1b[2Kloading 100%", rows=1, cols=20)
+    'loading 100%'
+    """
     term = Terminal(
         rows=rows,
         cols=cols,
@@ -6756,7 +7176,17 @@ class _StripSink:
 
 
 def strip(data: collections.abc.Buffer | str, /) -> str:
-    """Strip VT escape, CSI, OSC, DCS, and APC sequences, keeping plain text."""
+    r"""Strip VT escape, CSI, OSC, DCS, and APC sequences, keeping plain text.
+
+    Unlike :func:`render`, ``strip()`` removes control sequences without
+    applying cursor movements or line erasures.
+
+    Examples
+    --------
+    >>> import libvt
+    >>> libvt.strip("\x1b[1;32mPASS\x1b[0m\n")
+    'PASS\n'
+    """
     raw = data.encode("utf-8") if isinstance(data, str) else data
     sink = _StripSink()
     Parser().feed_to(raw, sink)

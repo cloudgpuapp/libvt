@@ -4,7 +4,7 @@
 .. automodule:: libvt.terminal
    :members:
    :no-private-members:
-   :exclude-members: _state, SyncView
+   :exclude-members: _state, SyncView, __new__
 
 .. py:type:: SyncView
    :module: libvt.terminal

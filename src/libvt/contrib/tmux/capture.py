@@ -469,7 +469,7 @@ class CaptureCompleteness:
 
 @dataclass(frozen=True, slots=True)
 class TmuxCaptureResult:
-    """Decoded ``tmux`` capture bundle ready for inspection or live streaming.
+    r"""Decoded ``tmux`` capture bundle ready for inspection or live streaming.
 
     Attributes
     ----------
@@ -488,6 +488,24 @@ class TmuxCaptureResult:
         Parsed pre-capture pane metadata applied during reconstruction.
     post_metadata : TmuxPaneMetadata | None
         Optional post-capture pane metadata sample when bracketed.
+
+    Examples
+    --------
+    >>> from libvt.contrib.tmux.capture import decode_tmux_capture
+    >>> from libvt.testing import serialize_vt_snapshot
+    >>> res = decode_tmux_capture(
+    ...     ["\x1b[1;32mPASS\x1b[0m suite", "done"],
+    ...     rows=2,
+    ...     cols=12,
+    ... )
+    >>> print(serialize_vt_snapshot(res.snapshot))
+    size=12x2 cursor=(0,0,vis=True) alt=False modes=[]
+    ┌────────────┐
+    │PASS suite  │
+    │done        │
+    └────────────┘
+    styles:
+      r0[0..4]: bold fg=green
     """
 
     terminal: Terminal
@@ -1214,9 +1232,16 @@ def decode_tmux_capture(
     Examples
     --------
     >>> from libvt.contrib.tmux.capture import decode_tmux_capture
+    >>> from libvt.testing import serialize_vt_snapshot
     >>> res = decode_tmux_capture(["\x1b[32mready\x1b[0m", "done"], rows=2, cols=10)
-    >>> res.snapshot.lines
-    ('ready', 'done')
+    >>> print(serialize_vt_snapshot(res.snapshot))
+    size=10x2 cursor=(0,0,vis=True) alt=False modes=[]
+    ┌──────────┐
+    │ready     │
+    │done      │
+    └──────────┘
+    styles:
+      r0[0..5]: fg=green
     """
     eff_hist_req = _validate_history_lines(history_lines)
     fallback_sb = 2_000 if scrollback is None else scrollback

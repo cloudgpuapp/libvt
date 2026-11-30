@@ -93,7 +93,7 @@ class ScrollRegion:
 
 @dataclass(frozen=True, slots=True)
 class Cell:
-    """Immutable view of a single terminal grid cell.
+    r"""Immutable view of a single terminal grid cell.
 
     Attributes
     ----------
@@ -108,6 +108,16 @@ class Cell:
         Active ``OSC 8`` hyperlink, when present.
     protected : bool
         ``DECSCA`` protection attribute respected by ``DECSED`` / ``DECSEL``.
+
+    Examples
+    --------
+    >>> term = Terminal(rows=1, cols=8)
+    >>> term.feed("\x1b[1;32m日\x1b[0mok".encode())
+    >>> snap = term.committed
+    >>> snap[0, 0].text, snap[0, 0].width, snap[0, 0].style.bold
+    ('日', 2, True)
+    >>> snap[0, 1].width_role.name, snap[0, 1].width
+    ('SPACER_TAIL', 0)
     """
 
     text: str = " "
@@ -141,7 +151,7 @@ BLANK_CELL = Cell()
 
 @dataclass(frozen=True, slots=True)
 class RowRun:
-    """Contiguous run of identically styled cells within a :class:`RowView`.
+    r"""Contiguous run of identically styled cells within a :class:`RowView`.
 
     Attributes
     ----------
@@ -155,6 +165,13 @@ class RowRun:
         Shared :class:`~libvt.style.Style` across the run.
     hyperlink : Hyperlink | None
         Shared ``OSC 8`` hyperlink across the run, if any.
+
+    Examples
+    --------
+    >>> term = Terminal(rows=1, cols=12)
+    >>> term.feed(b"\x1b[1;32mPASS\x1b[0m  test")
+    >>> [(r.start_col, r.end_col, r.text, r.style.bold) for r in term.committed[0].runs]
+    [(0, 4, 'PASS', True), (4, 10, '  test', False)]
     """
 
     start_col: int
@@ -378,7 +395,16 @@ def _format_display_row(row: RowLike, start_c: int, stop_c: int) -> str:
 
 
 class RowView(collections.abc.Sequence[Cell]):
-    """Read-only sequence view over one live viewport or scrollback row."""
+    r"""Read-only sequence view over one live viewport or scrollback row.
+
+    Examples
+    --------
+    >>> term = Terminal(rows=2, cols=8)
+    >>> term.feed(b"long_line")
+    >>> row0 = term.committed[0]
+    >>> row0.text, row0.wrapped, len(row0)
+    ('long_lin', True, 8)
+    """
 
     __slots__ = ("_col_range", "_row", "_row_idx", "_screen")
 
@@ -747,7 +773,23 @@ class _HistoryView(collections.abc.Sequence[RowView]):
 
 
 class RegionView(collections.abc.Sequence[RowView]):
-    """Read-only 2D rectangular slice view over ``(rows, cols)``."""
+    r"""Read-only 2D rectangular slice view over ``(rows, cols)``.
+
+    Examples
+    --------
+    >>> from libvt.testing import serialize_vt_snapshot
+    >>> term = Terminal(rows=3, cols=10)
+    >>> term.feed(b"header\r\n\x1b[1mitem 1\x1b[0m\r\nitem 2")
+    >>> region = term.committed[1:3, 0:6]
+    >>> print(serialize_vt_snapshot(region))
+    size=6x2 region=True
+    ┌──────┐
+    │item 1│
+    │item 2│
+    └──────┘
+    styles:
+      r0[0..6]: bold
+    """
 
     __slots__ = ("_col_range", "_rows")
 
@@ -863,7 +905,15 @@ def slice_grid(
 
 
 class Screen:
-    """Mutable 2D character grid with ``FrozenRow`` RLE scrollback and reflow."""
+    r"""Mutable 2D character grid with ``FrozenRow`` RLE scrollback and reflow.
+
+    Examples
+    --------
+    >>> term = Terminal(rows=2, cols=10)
+    >>> term.feed(b"line 1\r\nline 2\r\nline 3")
+    >>> term.screen.lines, [r.text for r in term.screen.history]
+    (('line 2', 'line 3'), ['line 1'])
+    """
 
     __slots__ = (
         "_cell_height_px",

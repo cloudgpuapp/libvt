@@ -131,6 +131,18 @@ def format_screen_box(
 
     Soft-wrapped rows display a ``W`` marker immediately right of the right
     border, and C0/C1/BiDi override codepoints are escaped safely.
+
+    Examples
+    --------
+    >>> from libvt.terminal import Terminal
+    >>> from libvt.testing import format_screen_box
+    >>> term = Terminal(rows=2, cols=8)
+    >>> term.feed(b"wrapped_line")
+    >>> print(format_screen_box(term.committed))
+    ┌────────┐
+    │wrapped_│W
+    │line    │
+    └────────┘
     """
     snap = target.snapshot() if isinstance(target, Terminal) else target
     h = snap.rows if rows is None else min(rows, snap.rows)
@@ -146,7 +158,17 @@ def format_screen_box(
 
 
 def format_flight_recorder(target: Terminal) -> str:
-    """Render compact flight-recorder state and recent disassembled VT bytes."""
+    r"""Render compact flight-recorder state and recent disassembled VT bytes.
+
+    Examples
+    --------
+    >>> from libvt.terminal import FlightRecorder, Terminal
+    >>> from libvt.testing import format_flight_recorder
+    >>> term = Terminal(rows=2, cols=8, recorder=FlightRecorder())
+    >>> term.feed(b"\x1b[1;32mOK\x1b[0m")
+    >>> "recent_bytes" in format_flight_recorder(term)
+    True
+    """
     modes_str = ", ".join(m.name for m in sorted(target.modes.enabled_modes(), key=int))
     lines = [
         "Flight Recorder:",
@@ -200,7 +222,7 @@ def assert_screen(
     *,
     cursor: tuple[int, int] | None = None,
 ) -> None:
-    """Assert that *target*'s literal visible text (and *cursor*) matches *expected*.
+    r"""Assert that *target*'s literal visible text (and *cursor*) matches *expected*.
 
     Unlike :func:`assert_screen_box`, ``assert_screen`` never strips ``┌──┐``
     border glyphs, so applications drawing literal box-drawing borders match
@@ -220,6 +242,14 @@ def assert_screen(
     ------
     ScreenAssertionError
         When visible lines or cursor coordinates differ from *expected*.
+
+    Examples
+    --------
+    >>> from libvt.terminal import Terminal
+    >>> from libvt.testing import assert_screen
+    >>> term = Terminal(rows=2, cols=10)
+    >>> term.feed(b"ready\r\ndone")
+    >>> assert_screen(term.committed, "ready\ndone", cursor=(1, 4))
     """
     snap = target.snapshot() if isinstance(target, Terminal) else target
     if isinstance(expected, str):
@@ -270,7 +300,7 @@ def assert_screen_box(
     *,
     cursor: tuple[int, int] | None = None,
 ) -> None:
-    """Assert that *target* matches a ``┌──┐`` / ``│..│`` boxed diagram.
+    r"""Assert that *target* matches a ``┌──┐`` / ``│..│`` boxed diagram.
 
     Validates exact display-column width across every row, preserves interior
     and trailing spaces as well as blank rows, and checks soft-wrap flags via
@@ -292,6 +322,23 @@ def assert_screen_box(
     ScreenAssertionError
         When screen dimensions, cell contents, soft-wrap flags, or cursor
         coordinates differ from *expected*.
+
+    Examples
+    --------
+    >>> from libvt.terminal import Terminal
+    >>> from libvt.testing import assert_screen_box
+    >>> term = Terminal(rows=2, cols=8)
+    >>> term.feed("日本ok\r\ndone".encode())
+    >>> assert_screen_box(
+    ...     term.committed,
+    ...     '''
+    ...     ┌────────┐
+    ...     │日本ok  │
+    ...     │done    │
+    ...     └────────┘
+    ...     ''',
+    ...     cursor=(1, 4),
+    ... )
     """
     cleaned = textwrap.dedent(expected).removeprefix("\n").removesuffix("\n")
     raw_lines = cleaned.split("\n") if cleaned else []
