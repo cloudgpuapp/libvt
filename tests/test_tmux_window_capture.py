@@ -498,7 +498,7 @@ async def test_live_tmux_pty_parity_three_pane_across_client_depths() -> None:
             (
                 "printf '\\033[1;38;5;208mTOP-L\\033[0m 日本語\\r\\n"
                 "wrap_long_alpha_beta_gamma\\r\\n"
-                "\\033]8;id=lnk1;https://libvt.git-pull.com\\033\\\\"
+                "界\\033]8;id=lnk1;https://libvt.git-pull.com\\033\\\\"
                 "DOCS\\033]8;;\\033\\\\ P0_OK'; sleep 60"
             ),
         )
@@ -572,11 +572,16 @@ async def test_live_tmux_pty_parity_three_pane_across_client_depths() -> None:
             assert win_res.layout_stable is True
             _assert_window_matches_pty(win_res.snapshot, pty_snap)
 
-            doc_col = win_res.snapshot[3].text.index("DOCS")
-            assert win_res.snapshot[3][doc_col].hyperlink == Hyperlink(
-                uri="https://libvt.git-pull.com",
-                id="lnk1",
-            )
+            doc_row = win_res.snapshot[3]
+            doc_col = next(c for c, cell in enumerate(doc_row) if cell.text == "D")
+            assert doc_col == 2
+            if parse_tmux_version(ver_out) >= (3, 4):
+                assert doc_row[doc_col].hyperlink == Hyperlink(
+                    uri="https://libvt.git-pull.com",
+                    id="lnk1",
+                )
+            else:
+                assert doc_row[doc_col].hyperlink is None
             assert any(r.wrapped for r in win_res.panes["%0"].snapshot)
             assert not any(r.wrapped for r in win_res.snapshot)
 
