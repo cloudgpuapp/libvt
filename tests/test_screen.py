@@ -14,7 +14,7 @@ import pytest
 import libvt
 from libvt._grid import raw_width_bits
 from libvt._ucd import WidthRole
-from libvt.config import DEFAULT_PROFILE, Profile, ScreenBehavior
+from libvt.config import DEFAULT_PROFILE, Profile, ScreenBehavior, UnicodeBehavior
 from libvt.events import InBandResize
 from libvt.modes import Mode
 from libvt.profiles import XTERM_PROFILE
@@ -680,3 +680,13 @@ def test_screen_put_text_sixel_cluster_and_negative_col_invariants() -> None:
     assert frozen[0].text == "ABCD"
     assert frozen.cwd_uri == "file://host/workspace"
     assert frozen.active_is_alt is True
+
+    # East Asian Ambiguous characters in SAFE_NARROW_BMP_RE (like 'Ω') must take
+    # the 2-column path when UnicodeBehavior(ambiguous_width=2) is active.
+    amb2 = Profile(unicode=UnicodeBehavior(ambiguous_width=2))
+    amb_term = libvt.Terminal(rows=1, cols=6, profile=amb2)
+    amb_term.feed("ΩX".encode())
+    amb_scr = Screen(rows=1, cols=6)
+    assert amb_scr.put_text(0, 0, "ΩX", profile=amb2) == 3
+    assert amb_scr[0][2].text == "X"
+    assert amb_scr[0].display_text == amb_term.screen[0].display_text

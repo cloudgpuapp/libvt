@@ -2137,7 +2137,11 @@ class Screen:
         cell_ext = make_cell_ext(style, hyperlink)
         row_obj = self._rows[row]
 
-        if col >= 0 and SAFE_NARROW_BMP_RE.fullmatch(text) is not None:
+        if (
+            col >= 0
+            and eff_profile.unicode.ambiguous_width == 1
+            and SAFE_NARROW_BMP_RE.fullmatch(text) is not None
+        ):
             avail = stop_col - col
             if avail <= 0:
                 return 0
