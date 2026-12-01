@@ -2046,6 +2046,7 @@ def composite_tmux_window(
     """
     w_cols = min(_TMUX_MAX_DIM, max(1, layout.width))
     w_rows = min(_TMUX_MAX_DIM, max(1, layout.height))
+    ver = parse_tmux_version(tmux_version)
     canvas = Screen(rows=w_rows, cols=w_cols, scrollback=0, profile=profile)
     theme_ctx = layout._theme_ctx
 
@@ -2249,7 +2250,10 @@ def composite_tmux_window(
         if p_status != "off":
             st_wy = top if p_status == "top" else bottom
             sx = wp.left + 2
-            ex = right - 1
+            status_w = (
+                0 if wp.width < 4 else (wp.width - 4 if ver < (3, 6) else wp.width - 2)
+            )
+            ex = min(w_cols - 1, sx + status_w - 1)
             if 0 <= st_wy < w_rows and sx <= ex:
                 for off, wx in enumerate(range(sx, ex + 1)):
                     if 0 <= wx < w_cols:
@@ -2346,6 +2350,40 @@ def composite_tmux_window(
         ctx=theme_ctx,
     )
 
+    def _z_border_owner_37(wx: int, wy: int) -> TmuxWindowPane | None:
+        if not tiled_panes:
+            return None
+        start_idx = -1
+        for idx, p in enumerate(tiled_panes):
+            if (
+                p.left - 1 <= wx <= p.left + p.width
+                and p.top - 1 <= wy <= p.top + p.height
+            ):
+                start_idx = idx
+                break
+        if start_idx < 0:
+            start_idx = (
+                tiled_panes.index(active_pane) if active_pane in tiled_panes else 0
+            )
+        n_tiled = len(tiled_panes)
+        for k in range(n_tiled):
+            p = tiled_panes[(start_idx + k) % n_tiled]
+            ex_p = p.left + p.width
+            ey_p = p.top + p.height
+            if (
+                (p.top == 0 or wy >= p.top - 1)
+                and wy <= ey_p
+                and wx in (p.left - 1, ex_p)
+            ):
+                return p
+            p_st = _effective_pane_status(eff_layout, p)
+            if (p.left == 0 or wx >= p.left) and wx <= ex_p:
+                if p_st != "bottom" and p.top != 0 and wy == p.top - 1:
+                    return p
+                if p_st != "top" and wy == ey_p:
+                    return p
+        return None
+
     status_spans: dict[str, tuple[TmuxWindowPane, int, list[tuple[int, int, int]]]] = {}
     for wy in range(w_rows):
         row_s = scene[wy]
@@ -2363,15 +2401,26 @@ def composite_tmux_window(
                     owner = (
                         slot.top_wp or slot.bottom_wp or slot.left_wp or slot.right_wp
                     )
+                glyph_owner = (
+                    (_z_border_owner_37(wx, wy) or owner)
+                    if (
+                        ver == (3, 7)
+                        and slot.style_wp is None
+                        and (owner is None or not owner.floating)
+                    )
+                    else owner
+                )
                 st = _pane_border_style(owner)
                 if marked_pane is not None and slot.has_pane(marked_pane):
                     st = dataclasses.replace(st, reverse=not st.reverse)
                 eff_lines = (
-                    _effective_pane_lines(eff_layout, owner)
-                    if owner is not None
+                    _effective_pane_lines(eff_layout, glyph_owner)
+                    if glyph_owner is not None
                     else eff_layout.border_lines
                 )
-                ch = _border_glyph(eff_lines, _mask_to_cell_type(slot.mask), owner)
+                ch = _border_glyph(
+                    eff_lines, _mask_to_cell_type(slot.mask), glyph_owner
+                )
                 if slot.is_arrow and active_pane is not None:
                     if slot.left_wp is active_pane:
                         ch = "←"
@@ -2543,7 +2592,6 @@ def composite_tmux_window(
         # divider column exists inside the window, the cursor lands visibly on
         # that divider. At raw_cx == w_cols, tmux >= 3.7 hides the cursor via
         # screen_redraw_get_visible_ranges while tmux <= 3.6 keeps cursor=1.
-        ver = parse_tmux_version(tmux_version)
         s_cx = (
             active_pane.width
             if cur.pending_wrap

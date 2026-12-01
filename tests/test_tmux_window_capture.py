@@ -204,6 +204,93 @@ def test_sans_io_layout_parsing_and_sync_committed_handle() -> None:
     )
     assert focus_res.layout_stable is False
 
+    # Versioned border rules:
+    # 1) tmux <= 3.5 sizes pane-border-status to wp->sx - 4 (vs wp->sx - 2 on 3.6+).
+    # 2) tmux 3.7..3.7c resolves numbered border digits in z-index order (0/1 vs 2).
+    bdr_panes = (
+        TmuxWindowPane(
+            "%0",
+            index=0,
+            left=0,
+            top=1,
+            width=18,
+            height=8,
+            active=False,
+            border_style="fg=white",
+            active_border_style="fg=green",
+            border_format="#[align=right][x]",
+        ),
+        TmuxWindowPane(
+            "%1",
+            index=1,
+            left=19,
+            top=1,
+            width=17,
+            height=3,
+            active=False,
+            border_style="fg=white",
+            active_border_style="fg=green",
+            border_format="#[align=right][x]",
+        ),
+        TmuxWindowPane(
+            "%2",
+            index=2,
+            left=19,
+            top=5,
+            width=17,
+            height=4,
+            active=True,
+            border_style="fg=white",
+            active_border_style="fg=green",
+            border_format="#[align=right][x]",
+        ),
+    )
+    st_layout = TmuxWindowLayout(
+        width=36,
+        height=9,
+        border_status="top",
+        border_lines="single",
+        panes=bdr_panes,
+    )
+    snap_st_35 = composite_tmux_window(st_layout, {}, tmux_version="3.5")
+    snap_st_36 = composite_tmux_window(st_layout, {}, tmux_version="3.6")
+    assert snap_st_35[0].text[13:19] == "[x]──┬"
+    assert snap_st_36[0].text[13:19] == "──[x]┬"
+    assert snap_st_35[0].text[31:36] == "[x]──"
+    assert snap_st_36[0].text[31:36] == "──[x]"
+
+    num_panes = tuple(
+        TmuxWindowPane(
+            p.pane_id,
+            index=p.index,
+            left=p.left,
+            top=p.top - 1 if p.top == 1 else p.top,
+            width=p.width,
+            height=p.height + 1 if p.top == 1 else p.height,
+            active=p.active,
+            border_style=p.border_style,
+            active_border_style=p.active_border_style,
+        )
+        for p in bdr_panes
+    )
+    num_layout = TmuxWindowLayout(
+        width=36,
+        height=9,
+        border_status="off",
+        border_lines="number",
+        panes=num_panes,
+    )
+    for ver_37 in ("3.7", "3.7a", "3.7c"):
+        snap_num_37 = composite_tmux_window(num_layout, {}, tmux_version=ver_37)
+        assert [snap_num_37[r][18].text for r in range(9)] == ["0"] * 9
+        assert [snap_num_37[4][c].text for c in range(19, 36)] == ["1"] * 17
+        assert snap_num_37[6][18].style == Style(fg=AnsiColor.GREEN)
+        assert snap_num_37[4][20].style == Style(fg=AnsiColor.GREEN)
+    for ver_other in ("3.6", "3.8"):
+        snap_num_other = composite_tmux_window(num_layout, {}, tmux_version=ver_other)
+        assert snap_num_other[6][18].text == "2"
+        assert snap_num_other[4][20].text == "2"
+
 
 def _tmux_version() -> str:
     return subprocess.run(
