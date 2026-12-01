@@ -6,6 +6,13 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Fixes
+
+#### Select terminal snapshots with the Syrupy marker (#87)
+
+`pytest -m syrupy_snapshot` selects tests that request only `vt_snapshot`,
+including during filtered snapshot updates.
+
 ## libvt 0.0.1a5 (2026-11-30)
 
 `libvt` 0.0.1a5 adds rectangular grid blitting, display-column text writes, and

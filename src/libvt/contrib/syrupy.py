@@ -340,6 +340,18 @@ def _build_vt_snapshot_fixture() -> object:
     return vt_snapshot
 
 
+def _mark_vt_snapshots(items: list[pytest.Item]) -> None:
+    import pytest
+
+    for item in items:
+        if (
+            isinstance(item, pytest.Function)
+            and "vt_snapshot" in item.fixturenames
+            and "snapshot" not in item.fixturenames
+        ):
+            item.add_marker("syrupy_snapshot")
+
+
 class _SyrupyPytestPlugin:
     """Conditional ``pytest11`` hook registering ``vt_snapshot`` for ``syrupy``."""
 
@@ -352,8 +364,13 @@ class _SyrupyPytestPlugin:
         if config.pluginmanager.hasplugin("libvt_syrupy_fixtures"):
             return
 
+        import pytest
+
         holder = types.ModuleType(f"{__name__}._fixtures")
         holder.__dict__["vt_snapshot"] = _build_vt_snapshot_fixture()
+        holder.__dict__["pytest_collection_modifyitems"] = pytest.hookimpl(
+            tryfirst=True,
+        )(_mark_vt_snapshots)
         config.pluginmanager.register(holder, name="libvt_syrupy_fixtures")
 
 

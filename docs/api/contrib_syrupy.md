@@ -28,6 +28,9 @@ uninstalled or disabled via `-p no:syrupy`):
 >>> test_tui_banner(_VerifyAmbr())  # doctest: +HIDE
 ```
 
+Run `pytest -m syrupy_snapshot --snapshot-update` to update both the regular
+and terminal snapshots, including tests that request only {fixture}`vt_snapshot`.
+
 See {doc}`../topics/testing` for using
 {func}`~libvt.testing.serialize_vt_snapshot` and {func}`~libvt.testing.vt_screen`
 without `syrupy`, or configuring project-wide `.ambr` scrubbers with

@@ -440,3 +440,43 @@ def test_explicit_skip(vt_snapshot):
     )
     assert disabled.returncode == 0, disabled.stdout + disabled.stderr
     assert "1 skipped" in disabled.stdout
+
+
+def test_vt_snapshot_is_selected_by_the_syrupy_marker(tmp_path: pathlib.Path) -> None:
+    """A marker-filtered update includes tests that request only vt_snapshot."""
+    test_file = tmp_path / "test_marked_snapshots.py"
+    test_file.write_text(
+        """
+import os
+from libvt import Terminal
+from libvt.testing import vt_screen
+
+def test_terminal(vt_snapshot):
+    term = Terminal(rows=1, cols=12)
+    term.feed(os.environ["LABEL"].encode())
+    assert vt_screen(term) == vt_snapshot
+
+def test_native(snapshot):
+    assert "unchanged" == snapshot
+""".lstrip(),
+        encoding="utf-8",
+    )
+
+    def run(label: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "syrupy", *args],
+            env={**_child_env(), "LABEL": label},
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+    initial = run("north", "--snapshot-update")
+    assert initial.returncode == 0, initial.stdout + initial.stderr
+
+    filtered = run("south", "-m", "syrupy_snapshot", "--snapshot-update")
+    assert filtered.returncode == 0, filtered.stdout + filtered.stderr
+    direct = run("south", f"{test_file.name}::test_terminal")
+    assert direct.returncode == 0, filtered.stdout + direct.stdout + direct.stderr
