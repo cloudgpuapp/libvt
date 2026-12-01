@@ -32,6 +32,7 @@ from libvt.contrib.tmux.profile import (
     TMUX_CAPTURE_POLICY,
     TMUX_PROFILE,
     parse_tmux_version,
+    tmux_profile,
 )
 from libvt.modes import Mode
 from libvt.parser import _parse_ascii_uint
@@ -2851,7 +2852,7 @@ class TmuxWindowCaptureCommand:
         output: CaptureInput,
         *,
         scrollback: int | None = None,
-        profile: Profile = TMUX_PROFILE,
+        profile: Profile | None = None,
         policy: Policy = TMUX_CAPTURE_POLICY,
         limits: Limits = DEFAULT_LIMITS,
     ) -> TmuxWindowCaptureResult:
@@ -2863,8 +2864,9 @@ class TmuxWindowCaptureCommand:
             Raw stdout ``str``/``bytes`` or line sequence produced by :attr:`argv`.
         scrollback : int | None, optional
             Explicit per-pane scrollback ceiling override.
-        profile : Profile, default TMUX_PROFILE
-            Compatibility profile for reconstructed pane terminals.
+        profile : Profile | None, optional
+            Compatibility profile override; defaults to
+            ``tmux_profile(self.tmux_version)``.
         policy : Policy, default TMUX_CAPTURE_POLICY
             Security policy for reconstructed pane terminals.
         limits : Limits, default DEFAULT_LIMITS
@@ -2937,6 +2939,7 @@ class TmuxWindowCaptureCommand:
             )
             search_from = list_end_idx + 1
 
+        eff_profile = tmux_profile(self.tmux_version) if profile is None else profile
         pane_results: dict[str, TmuxCaptureResult] = {}
         if self.pane_commands:
             start_indices: list[int] = []
@@ -2959,7 +2962,7 @@ class TmuxWindowCaptureCommand:
                 pane_results[pane_id] = p_cmd.parse(
                     chunk,
                     scrollback=scrollback,
-                    profile=profile,
+                    profile=eff_profile,
                     policy=policy,
                     limits=limits,
                 )
@@ -2991,7 +2994,7 @@ class TmuxWindowCaptureCommand:
             eff_layout,
             pane_results,
             tmux_version=self.tmux_version,
-            profile=profile,
+            profile=eff_profile,
         )
         return TmuxWindowCaptureResult(
             snapshot=win_snap,

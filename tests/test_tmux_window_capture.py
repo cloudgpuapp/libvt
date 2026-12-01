@@ -203,6 +203,7 @@ def test_sans_io_layout_parsing_and_sync_committed_handle() -> None:
         ]
     )
     assert focus_res.layout_stable is False
+    assert focus_res.panes["%0"].terminal.profile.identity.xtversion == "tmux 3.4"
 
     # Versioned border rules:
     # 1) tmux <= 3.5 sizes pane-border-status to wp->sx - 4 (vs wp->sx - 2 on 3.6+).
