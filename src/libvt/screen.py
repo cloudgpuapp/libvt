@@ -2070,6 +2070,7 @@ class Screen:
         *,
         style: Style = DEFAULT_STYLE,
         hyperlink: Hyperlink | None = None,
+        protected: bool = False,
         max_cols: int | None = None,
         profile: Profile | None = None,
     ) -> int:
@@ -2092,6 +2093,9 @@ class Screen:
             Cell SGR rendition applied to written clusters.
         hyperlink : Hyperlink | None, optional
             ``OSC 8`` hyperlink attached to written cells.
+        protected : bool, default False
+            ``DECSCA`` character-protection flag respected by ``DECSED`` and
+            ``DECSEL``.
         max_cols : int | None, optional
             Maximum display columns to examine from *col*; ``None`` writes up to
             ``cols - col``.
@@ -2134,7 +2138,7 @@ class Screen:
 
         eff_profile = self._profile if profile is None else profile
         pen_word = pack_pen_base(style)
-        cell_ext = make_cell_ext(style, hyperlink)
+        cell_ext = make_cell_ext(style, hyperlink, protected=bool(protected))
         row_obj = self._rows[row]
 
         if (

@@ -690,3 +690,16 @@ def test_screen_put_text_sixel_cluster_and_negative_col_invariants() -> None:
     assert amb_scr.put_text(0, 0, "ΩX", profile=amb2) == 3
     assert amb_scr[0][2].text == "X"
     assert amb_scr[0].display_text == amb_term.screen[0].display_text
+
+    # protected=True marks cells protected across both fast ASCII and grapheme
+    # write paths so DECSEL (CSI ? 2 K) preserves only the protected labels.
+    prot_term = libvt.Terminal(rows=1, cols=8)
+    prot_term.screen.put_text(0, 0, "L", protected=True)
+    prot_term.screen.put_text(0, 1, "u")
+    prot_term.screen.put_text(0, 2, "日", protected=True)
+    prot_term.screen.put_text(0, 4, "z")
+    prot_term.feed(b"\x1b[?2K")
+    assert prot_term.screen[0].text == "L 日"
+    assert prot_term.screen[0][0].protected is True
+    assert prot_term.screen[0][2].protected is True
+    assert prot_term.screen[0][1].protected is False
