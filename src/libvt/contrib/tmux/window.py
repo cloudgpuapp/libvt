@@ -2917,13 +2917,16 @@ class TmuxWindowCaptureCommand:
                 )
 
         post_raw = lines[win_post_idx][len(win_post_prefix) :]
-        post_parts = post_raw.split("\t", 4)
-        if len(post_parts) < 5:
-            post_parts.extend([""] * (5 - len(post_parts)))
+        post_parts = post_raw.split("\t", 5)
+        if len(post_parts) < 6:
+            post_parts.extend([""] * (6 - len(post_parts)))
         post_w = _opt_int(post_parts[1], eff_layout.width)
         post_h = _opt_int(post_parts[2], eff_layout.height)
         post_zoomed = _opt_bool(post_parts[3], default=eff_layout.zoomed)
         post_layout = post_parts[4].strip()
+        post_active_id = post_parts[5].strip()
+        cursor_pane = eff_layout.active_pane
+        cursor_pane_id = cursor_pane.pane_id if cursor_pane is not None else ""
         panes_complete = all(wp.pane_id in pane_results for wp in eff_layout.panes)
         stable = (
             panes_complete
@@ -2933,6 +2936,7 @@ class TmuxWindowCaptureCommand:
             and (
                 not eff_layout.window_layout or post_layout == eff_layout.window_layout
             )
+            and (not post_active_id or post_active_id == cursor_pane_id)
         )
 
         win_snap = composite_tmux_window(
@@ -3072,7 +3076,7 @@ def build_tmux_window_capture_command(
             (
                 f"{eff_nonce}:WIN_POST:"
                 "#{window_id}\t#{window_width}\t#{window_height}\t"
-                "#{window_zoomed_flag}\t#{window_layout}"
+                "#{window_zoomed_flag}\t#{window_layout}\t#{pane_id}"
             ),
         ]
     )

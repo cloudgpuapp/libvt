@@ -168,6 +168,42 @@ def test_sans_io_layout_parsing_and_sync_committed_handle() -> None:
     assert (snap_34.cursor.col, snap_34.cursor.visible) == (12, True)
     assert (snap_38.cursor.col, snap_38.cursor.visible) == (12, False)
 
+    # V1 layouts omit active-pane flags; WIN_POST active pane ID must flag a
+    # focus switch between layout discovery and capture as layout_stable=False.
+    v1_active_0 = parse_tmux_window_layout(
+        "b25f,13x3,0,0{6x3,0,0,0,6x3,7,0,1}",
+        window_id="@0",
+        active_pane_id="%0",
+    )
+    focus_cmd = build_tmux_window_capture_command(
+        v1_active_0, tmux_version="3.4", nonce="FOCUS_NONCE"
+    )
+    assert focus_cmd.argv[-1].endswith("\t#{pane_id}")
+    focus_res = focus_cmd.parse(
+        [
+            "FOCUS_NONCE:PANE_START:0",
+            "FOCUS_NONCE_P0:PRE:6\t3\t3\t0",
+            "FOCUS_NONCE_P0:CAPTURE",
+            "L",
+            "",
+            "",
+            "FOCUS_NONCE_P0:JOINED",
+            "L",
+            "FOCUS_NONCE_P0:POST:6\t3\t3\t0",
+            "FOCUS_NONCE:PANE_START:1",
+            "FOCUS_NONCE_P1:PRE:6\t3\t3\t0",
+            "FOCUS_NONCE_P1:CAPTURE",
+            "R",
+            "",
+            "",
+            "FOCUS_NONCE_P1:JOINED",
+            "R",
+            "FOCUS_NONCE_P1:POST:6\t3\t3\t0",
+            "FOCUS_NONCE:WIN_POST:@0\t13\t3\t0\tb25f,13x3,0,0{6x3,0,0,0,6x3,7,0,1}\t%1",
+        ]
+    )
+    assert focus_res.layout_stable is False
+
 
 def _tmux_version() -> str:
     return subprocess.run(
@@ -519,6 +555,18 @@ async def test_live_tmux_pty_parity_two_pane_splits_and_full_width_wrap() -> Non
             12,
             True,
         )
+
+        # Switching active pane between list_cmd and cap_cmd marks layout_stable=False
+        # even on tmux < 3.8 where V1 window_layout omits active-pane flags.
+        _run_tmux(sock, "select-pane", "-t", "%0")
+        saved_list = build_tmux_window_list_command("@0")
+        saved_layout = saved_list.parse(_run_tmux(sock, *saved_list.argv))
+        _run_tmux(sock, "select-pane", "-t", "%1")
+        stale_cap = build_tmux_window_capture_command(
+            saved_layout, tmux_version=ver_out
+        )
+        stale_res = stale_cap.parse(_run_tmux(sock, *stale_cap.argv))
+        assert stale_res.layout_stable is False
 
         # %1 active: pending_wrap at right window edge hides cursor on tmux >= 3.7
         # and keeps cursor visible at cols - 1 on tmux <= 3.6.
