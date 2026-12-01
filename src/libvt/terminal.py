@@ -2085,6 +2085,7 @@ class Terminal:
             max_placements=limits.max_placements,
             max_image_dimension=limits.max_image_dimension,
             top_margin_scrolls_to_history=profile.screen.top_margin_scrolls_to_history,
+            profile=profile,
             on_mutate=self._on_screen_mutate,
         )
         self._modes = ModeState(
@@ -3497,6 +3498,11 @@ class Terminal:
 
     def _on_screen_mutate(self, structural: bool) -> None:
         self._before_mutate()
+        self._last_printed = ""
+        self._last_printed_pos = None
+        self._cluster_state = CLUSTER_NONE
+        self._cluster_len = 0
+        self._pending_prepend = ""
         if structural:
             self._epoch += 1
 

@@ -12,12 +12,21 @@ import typing as t
 import pytest
 
 import libvt
+from libvt._grid import raw_width_bits
 from libvt._ucd import WidthRole
-from libvt.config import DEFAULT_PROFILE, Profile
+from libvt.config import DEFAULT_PROFILE, Profile, ScreenBehavior, UnicodeBehavior
 from libvt.events import InBandResize
 from libvt.modes import Mode
 from libvt.profiles import XTERM_PROFILE
-from libvt.style import AnsiColor
+from libvt.screen import Cursor, Screen
+from libvt.style import (
+    AnsiColor,
+    Hyperlink,
+    IndexedColor,
+    RgbColor,
+    Style,
+    UnderlineStyle,
+)
 
 
 def _assert_grid_invariants(term: libvt.Terminal) -> None:
@@ -477,3 +486,232 @@ def test_array_q_memoryview_and_moving_gc_stability() -> None:
     assert snap_before.history[0].text.endswith("日本")
     assert term[0].text == "cleared"
     _assert_grid_invariants(term)
+
+
+def _assert_blit_cell_invariants(
+    target: Screen | libvt.Snapshot,
+    *,
+    allow_wrap: bool = True,
+) -> None:
+    rows = target._rows
+    cols = target.cols
+    for r_idx, row in enumerate(rows):
+        if not allow_wrap:
+            assert row.wrapped is False, f"row {r_idx} unexpectedly marked wrapped"
+        c = 0
+        while c < cols:
+            rb = raw_width_bits(row.attr_at(c))
+            assert rb != int(WidthRole.SPACER_HEAD), (
+                f"row {r_idx} col {c} leaked SPACER_HEAD"
+            )
+            if rb == int(WidthRole.WIDE):
+                assert c + 1 < cols, f"row {r_idx} col {c} dangling WIDE at right edge"
+                next_rb = raw_width_bits(row.attr_at(c + 1))
+                assert next_rb == int(WidthRole.SPACER_TAIL), (
+                    f"row {r_idx} col {c} WIDE not followed by SPACER_TAIL"
+                )
+                assert row.char_at(c + 1) == ""
+                c += 2
+            else:
+                assert rb == int(WidthRole.NARROW), (
+                    f"row {r_idx} col {c} orphaned SPACER_TAIL"
+                )
+                c += 1
+
+
+def test_screen_blit_wide_clipping_hyperlinks_and_invariants() -> None:
+    """``Screen.blit`` heals split wide glyphs, preserves links, and scopes wraps."""
+    link = Hyperlink(uri="https://libvt.git-pull.com/guide", id="g1")
+    rich_style = Style(
+        fg=RgbColor(10, 200, 120),
+        bg=IndexedColor(236),
+        bold=True,
+        underline=UnderlineStyle.CURLY,
+        underline_color=RgbColor(255, 80, 40),
+    )
+
+    src_term = libvt.Terminal(rows=3, cols=5, scrollback=10)
+    src_term.feed(b"HIST!\r\n")
+    src_term.feed("A日本".encode())
+    src_term.feed("\r\nABCD漢".encode())
+    src_term.feed(
+        b"\x1b]8;id=g1;https://libvt.git-pull.com/guide\x1b\\"
+        b"\x1b[1;4:3;38;2;10;200;120;48;5;236;58;2;255;80;40m"
+        b'\x1b[1"qOK!\x1b[0"q\x1b[0m\x1b]8;;\x1b\\'
+    )
+    src_snap = src_term.snapshot()
+    assert src_snap[1].wrapped is True
+    assert src_snap[1][4].width_role == WidthRole.SPACER_HEAD
+
+    # Blit from FrozenRow via scrolled viewport(offset=1).
+    scrolled_view = src_snap.viewport(offset=1)
+    dst_hist = Screen(rows=2, cols=5)
+    dst_hist.blit(scrolled_view, top=0, left=0, rows=2, cols=5)
+    assert dst_hist[0].text == "HIST!"
+    assert dst_hist[1].text == "A日本"
+
+    # Shrunk non-reflow RegionView where physical row buffer was narrower is safe.
+    wide_term = libvt.Terminal(rows=2, cols=4)
+    wide_term.feed(b"XY")
+    wide_term.resize(rows=2, cols=8, reflow=False)
+    shrunk_reg = wide_term.snapshot()[0:2, 0:8]
+    dst_shrunk = Screen(rows=2, cols=8)
+    dst_shrunk.blit(shrunk_reg)
+    assert dst_shrunk[0].text == "XY"
+
+    # Narrow sub-row blit inside a wrapped Terminal row preserves outer wrapped flag
+    # and right-margin SPACER_HEAD outside the blitted column span.
+    wrap_dst_term = libvt.Terminal(rows=2, cols=5)
+    wrap_dst_term.feed("ABCD漢X".encode())
+    assert wrap_dst_term.screen[0].wrapped is True
+    assert wrap_dst_term.screen[0][4].width_role == WidthRole.SPACER_HEAD
+    patch = Screen(rows=1, cols=2)
+    patch.put_text(0, 0, "12")
+    wrap_dst_term.screen.blit(patch, top=0, left=1, rows=1, cols=2)
+    assert wrap_dst_term.screen[0].wrapped is True
+    assert wrap_dst_term.screen[0][4].width_role == WidthRole.SPACER_HEAD
+    assert wrap_dst_term.screen[0].text == "A12D"
+
+    # Full-width blit clears wrapped by default and preserves when preserve_wrap=True.
+    dst_preserve = Screen(rows=3, cols=5)
+    dst_preserve.blit(src_snap, preserve_wrap=True)
+    assert dst_preserve[1].wrapped is True
+    _assert_blit_cell_invariants(dst_preserve, allow_wrap=True)
+
+    # Clipping through source WIDE/SPACER_TAIL pairs heals both sides cleanly.
+    dst = Screen(rows=4, cols=8)
+    dst.put_text(0, 0, "漢字漢字")
+    dst.blit(src_term.screen, top=0, left=1, src_top=0, src_left=2, rows=1, cols=2)
+    _assert_blit_cell_invariants(dst, allow_wrap=False)
+    assert dst[0].text == "    漢字"
+    assert src_term.screen[0].text == "A日本"
+
+    dst2 = Screen(rows=5, cols=9)
+    dst2.blit(src_snap, top=1, left=2)
+    snap2 = dst2.snapshot()
+    _assert_blit_cell_invariants(snap2, allow_wrap=False)
+    assert snap2[1].text == "  A日本"
+    assert snap2[2].text == "  ABCD"
+    assert snap2[3].text == "  漢OK!"
+    for col_off, ch in enumerate("OK!", start=4):
+        cell = snap2[3][col_off]
+        assert cell.text == ch
+        assert cell.style == rich_style
+        assert cell.hyperlink == link
+        assert cell.protected is True
+
+    region = src_snap[0:3, 1:5]
+    dst3 = Screen(rows=3, cols=5)
+    dst3.blit(region, top=-1, left=1)
+    assert dst3[0].text == " BCD"
+    assert dst3[1].text == "  OK!"
+    assert dst3[1][3].hyperlink == link
+    _assert_blit_cell_invariants(dst3, allow_wrap=False)
+
+    dst3.blit(dst3, top=1, left=1, src_top=0, src_left=1, rows=2, cols=3)
+    _assert_blit_cell_invariants(dst3, allow_wrap=False)
+    assert dst3[1].text == " BCD!"
+    assert dst3[2].text == "  OK"
+
+    # Explicit trailing spaces survive blit across Screen, Snapshot, and RegionView,
+    # and blitting unwritten cells to the right preserves written spaces on the left.
+    sp_term = libvt.Terminal(rows=1, cols=8)
+    sp_term.feed(b"OK ")
+    sp_snap = sp_term.snapshot()
+    sp_region = sp_snap[0:1, 0:6]
+    for sp_src in (sp_term.screen, sp_snap, sp_region):
+        sp_dst = Screen(rows=1, cols=8)
+        sp_dst.blit(sp_src)
+        assert sp_dst[0].text == "OK "
+        assert sp_dst.snapshot()[0].text == "OK "
+
+    keep_left = Screen(rows=1, cols=8)
+    keep_left.put_text(0, 0, "X   ")
+    assert keep_left[0].text == "X   "
+    keep_left.blit(Screen(rows=1, cols=1), top=0, left=6, cols=1)
+    assert keep_left[0].text == "X   "
+
+    blank_scr = Screen(rows=1, cols=2)
+    blank_snap = blank_scr.snapshot()
+    blank_region = blank_snap[0:1, 0:2]
+    for blank_src in (blank_scr, blank_snap, blank_region):
+        for dst_left, copy_cols in ((4, 1), (5, 1), (4, 2)):
+            split_dst = Screen(rows=1, cols=8)
+            split_dst.put_text(0, 0, "OK  界")
+            split_dst.blit(blank_src, top=0, left=dst_left, cols=copy_cols)
+            _assert_blit_cell_invariants(split_dst, allow_wrap=False)
+            assert split_dst[0].text == "OK  "
+            assert split_dst.snapshot().lines == ("OK  ",)
+
+    with pytest.raises(TypeError, match="Snapshot, Screen, or RegionView"):
+        dst3.blit("not-a-screen")  # type: ignore[arg-type]
+
+
+def test_screen_put_text_sixel_cluster_and_negative_col_invariants() -> None:
+    """``Screen.put_text`` handles negative ``col``, SIXEL erase, and cluster reset."""
+    term = libvt.Terminal(
+        rows=4,
+        cols=8,
+        profile=Profile(screen=ScreenBehavior(sixel_erase_policy="whole_image")),
+    )
+    term.feed(b"\x1bPq#0;2;100;0;0#0~~~~~~\x1b\\")
+    assert len(term.screen.placements) == 1
+    term.screen.put_text(0, 0, "OVER")
+    assert len(term.screen.placements) == 0
+
+    # Terminal grapheme-cluster state resets when term.screen.put_text mutates cells:
+    # feeding a bare combining acute accent afterwards does not attach to old cluster.
+    term2 = libvt.Terminal(rows=2, cols=6)
+    term2.feed(b"e")
+    term2.screen.put_text(0, 0, "Z")
+    term2.feed("\u0301".encode())
+    assert term2.screen[0][0].text == "Z"
+
+    # Negative col left-clips cleanly: wide glyph straddling col 0 becomes ' ',
+    # and combining marks before col 0 do not attach onto col 0's existing cell.
+    scr = Screen(rows=2, cols=6)
+    scr.put_text(0, 0, "ABCDEF")
+    assert scr.put_text(0, -1, "日X") == 2
+    assert scr[0].text == " X" + "CDEF"
+    _assert_blit_cell_invariants(scr, allow_wrap=False)
+
+    scr2 = Screen(rows=1, cols=4)
+    scr2.put_text(0, 0, "ABCD")
+    assert scr2.put_text(0, 3, "日") == 0
+    assert scr2[0].text == "ABCD"
+
+    frozen = scr2.snapshot(
+        cursor=Cursor(row=0, col=2, visible=False),
+        title="win-title",
+        cwd="/workspace",
+        cwd_uri="file://host/workspace",
+        modes=frozenset({Mode.DECAWM, Mode.BRACKETED_PASTE}),
+        active_is_alt=True,
+    )
+    scr2.reset()
+    assert frozen[0].text == "ABCD"
+    assert frozen.cwd_uri == "file://host/workspace"
+    assert frozen.active_is_alt is True
+
+    # East Asian Ambiguous characters in SAFE_NARROW_BMP_RE (like 'Ω') must take
+    # the 2-column path when UnicodeBehavior(ambiguous_width=2) is active.
+    amb2 = Profile(unicode=UnicodeBehavior(ambiguous_width=2))
+    amb_term = libvt.Terminal(rows=1, cols=6, profile=amb2)
+    amb_term.feed("ΩX".encode())
+    amb_scr = Screen(rows=1, cols=6)
+    assert amb_scr.put_text(0, 0, "ΩX", profile=amb2) == 3
+    assert amb_scr[0][2].text == "X"
+    assert amb_scr[0].display_text == amb_term.screen[0].display_text
+
+    # protected=True marks cells protected across both fast ASCII and grapheme
+    # write paths so DECSEL (CSI ? 2 K) preserves only the protected labels.
+    prot_term = libvt.Terminal(rows=1, cols=8)
+    prot_term.screen.put_text(0, 0, "L", protected=True)
+    prot_term.screen.put_text(0, 1, "u")
+    prot_term.screen.put_text(0, 2, "日", protected=True)
+    prot_term.screen.put_text(0, 4, "z")
+    prot_term.feed(b"\x1b[?2K")
+    assert prot_term.screen[0].text == "L 日"
+    assert prot_term.screen[0][0].protected is True
+    assert prot_term.screen[0][2].protected is True
+    assert prot_term.screen[0][1].protected is False

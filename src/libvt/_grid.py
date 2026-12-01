@@ -228,9 +228,14 @@ class FrozenRow:
     wrapped: bool = False
 
     @property
+    def text_used(self) -> int:
+        """Return written-text column high-water mark."""
+        return len(self.cells) if self.cells is not None else len(self.text)
+
+    @property
     def used(self) -> int:
         """Return count of written columns in this sealed row."""
-        text_cols = len(self.cells) if self.cells is not None else len(self.text)
+        text_cols = self.text_used
         run_end = self.runs[-1][0] if self.runs else 0
         ext_end = (self.exts[-1][0] + 1) if self.exts else 0
         return max(text_cols, run_end, ext_end)
@@ -497,10 +502,12 @@ class _Row:
         if col < 0 or col >= cols:
             return
         role = raw_width_bits(self._attrs[col])
+        healed_pair_start = -1
         healed_pair_end = -1
         if role == int(WidthRole.WIDE):
             self._chars[col] = " "
             self._attrs[col] &= _WIDTH_CLEAR_MASK
+            healed_pair_start = col
             healed_pair_end = col + 1
             if col + 1 < cols:
                 self._chars[col + 1] = " "
@@ -509,14 +516,15 @@ class _Row:
         elif role == int(WidthRole.SPACER_TAIL):
             self._chars[col] = " "
             self._attrs[col] &= _WIDTH_CLEAR_MASK
+            healed_pair_start = col
             healed_pair_end = col + 1
             if col - 1 >= 0:
                 self._chars[col - 1] = " "
                 self._attrs[col - 1] &= _WIDTH_CLEAR_MASK
+                healed_pair_start = col - 1
         if healed_pair_end != -1:
             if self._text_used == healed_pair_end:
-                while self._text_used > 0 and self._chars[self._text_used - 1] == " ":
-                    self._text_used -= 1
+                self._text_used = healed_pair_start
                 while (
                     self._used > self._text_used
                     and self._chars[self._used - 1] == " "
@@ -625,6 +633,134 @@ class _Row:
             self._used = max(cand_u, self._text_used)
         else:
             self._used = max(self._used, self._text_used)
+        self.stamp()
+
+    def blit_from(
+        self,
+        src_row: RowLike,
+        *,
+        dst_col: int,
+        src_col: int,
+        width: int,
+    ) -> None:
+        """Copy *width* cells from ``src_row[src_col..]`` into ``self[dst_col..]``."""
+        if width <= 0:
+            return
+        if src_row is self:
+            src_row = self.clone()
+        dst_end = dst_col + width
+        if self._has_wide and self._attrs is not None:
+            if raw_width_bits(self._attrs[dst_col]) == int(WidthRole.SPACER_TAIL):
+                self._heal_wide_boundary(dst_col)
+            if raw_width_bits(self._attrs[dst_end - 1]) == int(WidthRole.WIDE):
+                self._heal_wide_boundary(dst_end - 1)
+
+        old_text_used = self._text_used
+        old_used = self._used
+        src_end = src_col + width
+
+        if (
+            isinstance(src_row, _Row)
+            and not src_row._has_wide
+            and src_end <= len(src_row._chars)
+        ):
+            self._chars[dst_col:dst_end] = src_row._chars[src_col:src_end]
+            if src_row._attrs is None:
+                s_u = src_row._uniform_attr
+                if self._attrs is None:
+                    if s_u != self._uniform_attr:
+                        attrs = self._ensure_attrs()
+                        attrs[dst_col:dst_end] = array.array("Q", [s_u]) * width
+                else:
+                    self._attrs[dst_col:dst_end] = array.array("Q", [s_u]) * width
+            else:
+                attrs = self._ensure_attrs()
+                attrs[dst_col:dst_end] = src_row._attrs[src_col:src_end]
+
+            if self._ext:
+                for dc in range(dst_col, dst_end):
+                    self._ext.pop(dc, None)
+            if src_row._ext:
+                if self._ext is None:
+                    self._ext = {}
+                shift = dst_col - src_col
+                for sc, ce in src_row._ext.items():
+                    if src_col <= sc < src_end:
+                        self._ext[sc + shift] = ce
+            if self._ext is not None and not self._ext:
+                self._ext = None
+        else:
+            src_cols = src_row.cols
+            for j in range(width):
+                sc = src_col + j
+                dc = dst_col + j
+                if sc < 0 or sc >= src_cols:
+                    self._set_raw(dc, " ", 0, WidthRole.NARROW, None)
+                    continue
+                ch = src_row.char_at(sc)
+                word = src_row.attr_at(sc)
+                ext = src_row.ext_at(sc)
+                rb = raw_width_bits(word)
+                if rb == int(WidthRole.SPACER_HEAD):
+                    ch = " "
+                    rb = int(WidthRole.NARROW)
+                elif rb == int(WidthRole.SPACER_TAIL):
+                    if (
+                        j == 0
+                        or sc - 1 < 0
+                        or raw_width_bits(src_row.attr_at(sc - 1))
+                        != int(WidthRole.WIDE)
+                    ):
+                        ch = " "
+                        rb = int(WidthRole.NARROW)
+                elif rb == int(WidthRole.WIDE) and (
+                    j == width - 1
+                    or sc + 1 >= src_cols
+                    or raw_width_bits(src_row.attr_at(sc + 1))
+                    != int(WidthRole.SPACER_TAIL)
+                ):
+                    ch = " "
+                    rb = int(WidthRole.NARROW)
+                base = word & _PEN_BASE_MASK
+                self._set_raw(dc, ch, base, WidthRole(rb), ext)
+
+        src_t = min(max(src_row.text_used, src_col), src_end)
+        while src_t > src_col and raw_width_bits(src_row.attr_at(src_t - 1)) == int(
+            WidthRole.SPACER_HEAD
+        ):
+            src_t -= 1
+        if (
+            src_t == src_end
+            and src_t > src_col
+            and raw_width_bits(src_row.attr_at(src_t - 1)) == int(WidthRole.WIDE)
+        ):
+            src_t -= 1
+        if src_t == src_col + 1 and raw_width_bits(src_row.attr_at(src_col)) == int(
+            WidthRole.SPACER_TAIL
+        ):
+            src_t = src_col
+
+        if old_text_used > dst_end:
+            new_t = old_text_used
+        elif src_t > src_col:
+            new_t = dst_col + (src_t - src_col)
+        else:
+            new_t = min(old_text_used, dst_col)
+        self._text_used = new_t
+
+        floor_u = max(min(old_used, dst_col), new_t)
+        if old_used > dst_end:
+            self._used = max(old_used, new_t)
+        else:
+            new_u = max(dst_end, floor_u)
+            while (
+                new_u > floor_u
+                and self._chars[new_u - 1] == " "
+                and self.attr_at(new_u - 1) == 0
+                and self.ext_at(new_u - 1) is None
+            ):
+                new_u -= 1
+            self._used = new_u
         self.stamp()
 
     def write_narrow(
