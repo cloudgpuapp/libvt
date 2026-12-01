@@ -6,6 +6,22 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### What's new
+
+#### Compose a screen from snapshots and text (#137)
+
+Use {meth}`~libvt.screen.Screen.blit` to copy a rectangular region from a
+screen or snapshot, retaining cell styles, hyperlinks, and written spaces.
+Place text by display column with {meth}`~libvt.screen.Screen.put_text`,
+then freeze the result with {meth}`~libvt.screen.Screen.snapshot`.
+
+#### Capture a split `tmux` window as one snapshot (#137)
+
+Capture a detached window from `tmux` command output, or combine existing
+pane snapshots with {func}`~libvt.contrib.tmux.window.composite_tmux_window`.
+The snapshot includes split borders, pane border labels, and the active pane's
+cursor. A zoomed pane fills the window.
+
 ## libvt 0.0.1a4 (2026-11-29)
 
 `libvt` 0.0.1a4 adds tool-agnostic boxed VT and `SGR` snapshot serialization,
