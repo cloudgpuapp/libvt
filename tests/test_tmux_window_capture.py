@@ -25,6 +25,7 @@ from libvt.contrib.tmux import (
     build_tmux_window_list_command,
     composite_tmux_window,
     decode_tmux_capture,
+    parse_tmux_version,
     parse_tmux_window_layout,
 )
 from libvt.screen import Screen
@@ -152,6 +153,20 @@ def test_sans_io_layout_parsing_and_sync_committed_handle() -> None:
     cap_res = decode_tmux_capture(["CAP"], metadata=TmuxPaneMetadata(cols=6, rows=3))
     snap_from_cap = composite_tmux_window(v1, {"%0": cap_res, "%1": right_scr})
     assert snap_from_cap[0].text == "CAP   │R-SIDE"
+
+    # Right-edge pending_wrap cursor visibility differs across tmux 3.7+:
+    # tmux <= 3.6 keeps cursor visible at cols - 1; tmux >= 3.7 hides it.
+    edge_right = Terminal(rows=3, cols=6)
+    edge_right.feed(b"123456")
+    assert edge_right.snapshot().cursor.pending_wrap is True
+    snap_34 = composite_tmux_window(
+        v1, {"%0": sync_term, "%1": edge_right}, tmux_version="3.4"
+    )
+    snap_38 = composite_tmux_window(
+        v1, {"%0": sync_term, "%1": edge_right}, tmux_version="3.8a"
+    )
+    assert (snap_34.cursor.col, snap_34.cursor.visible) == (12, True)
+    assert (snap_38.cursor.col, snap_38.cursor.visible) == (12, False)
 
 
 def _tmux_version() -> str:
@@ -505,7 +520,8 @@ async def test_live_tmux_pty_parity_two_pane_splits_and_full_width_wrap() -> Non
             True,
         )
 
-        # %1 active: pending_wrap at right window edge hides cursor (visible=False).
+        # %1 active: pending_wrap at right window edge hides cursor on tmux >= 3.7
+        # and keeps cursor visible at cols - 1 on tmux <= 3.6.
         _run_tmux(sock, "select-pane", "-t", "%1")
         win_right, pty_right = await _attach_and_capture_both(
             sock,
@@ -516,7 +532,9 @@ async def test_live_tmux_pty_parity_two_pane_splits_and_full_width_wrap() -> Non
             tmux_client_flags=("-2",),
         )
         _assert_window_matches_pty(win_right.snapshot, pty_right)
-        assert win_right.snapshot.cursor.visible is False
+        assert win_right.snapshot.cursor.visible is (
+            parse_tmux_version(ver_out) < (3, 7)
+        )
 
         # Switch to even-vertical and write a >25-col soft-wrapping line into %0 to
         # verify full-width `│W` soft-wrap preservation across attached PTY!

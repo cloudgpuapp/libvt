@@ -1972,6 +1972,7 @@ def composite_tmux_window(
     layout: TmuxWindowLayout,
     panes: collections.abc.Mapping[str, TmuxPaneSource],
     *,
+    tmux_version: tuple[int, int] | str = "3.8a",
     profile: Profile = TMUX_PROFILE,
 ) -> Snapshot:
     r"""Composite a multi-pane ``tmux`` window into one immutable :class:`Snapshot`.
@@ -1993,6 +1994,11 @@ def composite_tmux_window(
         :class:`~libvt.terminal.Snapshot`, :class:`~libvt.screen.Screen`,
         :class:`~libvt.terminal.Terminal`, :class:`TmuxCaptureResult`, or live
         :class:`~libvt.contrib.tmux.control.TmuxPaneSync` handle.
+    tmux_version : tuple[int, int] | str, default "3.8a"
+        Target ``tmux`` version governing right-edge ``pending_wrap`` cursor
+        visibility (``tmux >= 3.7`` hides a ``pending_wrap`` cursor at the
+        window right margin via ``screen_redraw_get_visible_ranges``, whereas
+        ``tmux <= 3.6`` keeps it visible at ``cols - 1``).
     profile : Profile, default TMUX_PROFILE
         Terminal compatibility profile for width calculations and the returned
         :class:`~libvt.terminal.Snapshot`.
@@ -2533,9 +2539,11 @@ def composite_tmux_window(
     if active_pane is not None and active_pane.pane_id in resolved:
         act_snap = resolved[active_pane.pane_id]
         cur = act_snap.cursor
-        # server-client.c + window-visible.c: pending_wrap places s->cx at
-        # pane_width; when a right divider column exists inside the window, the
-        # cursor lands visibly on that divider, otherwise it clamps offscreen.
+        # server-client.c: pending_wrap places s->cx at pane_width; when a right
+        # divider column exists inside the window, the cursor lands visibly on
+        # that divider. At raw_cx == w_cols, tmux >= 3.7 hides the cursor via
+        # screen_redraw_get_visible_ranges while tmux <= 3.6 keeps cursor=1.
+        ver = parse_tmux_version(tmux_version)
         s_cx = (
             active_pane.width
             if cur.pending_wrap
@@ -2544,7 +2552,8 @@ def composite_tmux_window(
         pane_row_ok = 0 <= cur.row < active_pane.height
         raw_cx = active_pane.left + s_cx
         raw_cy = active_pane.top + min(max(0, cur.row), max(0, active_pane.height - 1))
-        in_bounds = pane_row_ok and (0 <= raw_cx < w_cols) and (0 <= raw_cy < w_rows)
+        x_ok = (0 <= raw_cx < w_cols) if ver >= (3, 7) else (0 <= raw_cx <= w_cols)
+        in_bounds = pane_row_ok and x_ok and (0 <= raw_cy < w_rows)
         out_cur = Cursor(
             row=min(w_rows - 1, max(0, raw_cy)),
             col=min(w_cols - 1, max(0, raw_cx)),
@@ -2778,6 +2787,8 @@ class TmuxWindowCaptureCommand:
     include_layout : bool
         ``True`` when :attr:`argv` embeds a fresh ``WIN`` + ``list-panes``
         header ahead of the per-pane captures for 1-round-trip capture.
+    tmux_version : tuple[int, int] | str
+        Target ``tmux`` version forwarded to :func:`composite_tmux_window`.
     """
 
     argv: tuple[str, ...]
@@ -2785,6 +2796,7 @@ class TmuxWindowCaptureCommand:
     nonce: str
     pane_commands: tuple[tuple[str, TmuxCaptureCommand], ...]
     include_layout: bool = False
+    tmux_version: tuple[int, int] | str = "3.8a"
 
     def parse(
         self,
@@ -2926,6 +2938,7 @@ class TmuxWindowCaptureCommand:
         win_snap = composite_tmux_window(
             eff_layout,
             pane_results,
+            tmux_version=self.tmux_version,
             profile=profile,
         )
         return TmuxWindowCaptureResult(
@@ -3069,6 +3082,7 @@ def build_tmux_window_capture_command(
         nonce=eff_nonce,
         pane_commands=tuple(pane_cmds),
         include_layout=include_layout,
+        tmux_version=tmux_version,
     )
 
 
