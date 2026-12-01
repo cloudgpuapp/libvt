@@ -613,6 +613,24 @@ def test_screen_blit_wide_clipping_hyperlinks_and_invariants() -> None:
     assert dst3[1].text == " BCD!"
     assert dst3[2].text == "  OK"
 
+    # Explicit trailing spaces survive blit across Screen, Snapshot, and RegionView,
+    # and blitting unwritten cells to the right preserves written spaces on the left.
+    sp_term = libvt.Terminal(rows=1, cols=8)
+    sp_term.feed(b"OK ")
+    sp_snap = sp_term.snapshot()
+    sp_region = sp_snap[0:1, 0:6]
+    for sp_src in (sp_term.screen, sp_snap, sp_region):
+        sp_dst = Screen(rows=1, cols=8)
+        sp_dst.blit(sp_src)
+        assert sp_dst[0].text == "OK "
+        assert sp_dst.snapshot()[0].text == "OK "
+
+    keep_left = Screen(rows=1, cols=8)
+    keep_left.put_text(0, 0, "X   ")
+    assert keep_left[0].text == "X   "
+    keep_left.blit(Screen(rows=1, cols=1), top=0, left=6, cols=1)
+    assert keep_left[0].text == "X   "
+
     with pytest.raises(TypeError, match="Snapshot, Screen, or RegionView"):
         dst3.blit("not-a-screen")  # type: ignore[arg-type]
 

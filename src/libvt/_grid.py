@@ -228,9 +228,14 @@ class FrozenRow:
     wrapped: bool = False
 
     @property
+    def text_used(self) -> int:
+        """Return written-text column high-water mark."""
+        return len(self.cells) if self.cells is not None else len(self.text)
+
+    @property
     def used(self) -> int:
         """Return count of written columns in this sealed row."""
-        text_cols = len(self.cells) if self.cells is not None else len(self.text)
+        text_cols = self.text_used
         run_end = self.runs[-1][0] if self.runs else 0
         ext_end = (self.exts[-1][0] + 1) if self.exts else 0
         return max(text_cols, run_end, ext_end)
@@ -716,20 +721,37 @@ class _Row:
                 base = word & _PEN_BASE_MASK
                 self._set_raw(dc, ch, base, WidthRole(rb), ext)
 
+        src_t = min(max(src_row.text_used, src_col), src_end)
+        while src_t > src_col and raw_width_bits(src_row.attr_at(src_t - 1)) == int(
+            WidthRole.SPACER_HEAD
+        ):
+            src_t -= 1
+        if (
+            src_t == src_end
+            and src_t > src_col
+            and raw_width_bits(src_row.attr_at(src_t - 1)) == int(WidthRole.WIDE)
+        ):
+            src_t -= 1
+        if src_t == src_col + 1 and raw_width_bits(src_row.attr_at(src_col)) == int(
+            WidthRole.SPACER_TAIL
+        ):
+            src_t = src_col
+
         if old_text_used > dst_end:
             new_t = old_text_used
+        elif src_t > src_col:
+            new_t = dst_col + (src_t - src_col)
         else:
-            new_t = dst_end
-            while new_t > 0 and self._chars[new_t - 1] == " ":
-                new_t -= 1
+            new_t = min(old_text_used, dst_col)
         self._text_used = new_t
 
+        floor_u = max(min(old_used, dst_col), new_t)
         if old_used > dst_end:
             self._used = max(old_used, new_t)
         else:
-            new_u = max(dst_end, new_t)
+            new_u = max(dst_end, floor_u)
             while (
-                new_u > new_t
+                new_u > floor_u
                 and self._chars[new_u - 1] == " "
                 and self.attr_at(new_u - 1) == 0
                 and self.ext_at(new_u - 1) is None
