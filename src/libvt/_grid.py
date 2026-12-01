@@ -502,10 +502,12 @@ class _Row:
         if col < 0 or col >= cols:
             return
         role = raw_width_bits(self._attrs[col])
+        healed_pair_start = -1
         healed_pair_end = -1
         if role == int(WidthRole.WIDE):
             self._chars[col] = " "
             self._attrs[col] &= _WIDTH_CLEAR_MASK
+            healed_pair_start = col
             healed_pair_end = col + 1
             if col + 1 < cols:
                 self._chars[col + 1] = " "
@@ -514,14 +516,15 @@ class _Row:
         elif role == int(WidthRole.SPACER_TAIL):
             self._chars[col] = " "
             self._attrs[col] &= _WIDTH_CLEAR_MASK
+            healed_pair_start = col
             healed_pair_end = col + 1
             if col - 1 >= 0:
                 self._chars[col - 1] = " "
                 self._attrs[col - 1] &= _WIDTH_CLEAR_MASK
+                healed_pair_start = col - 1
         if healed_pair_end != -1:
             if self._text_used == healed_pair_end:
-                while self._text_used > 0 and self._chars[self._text_used - 1] == " ":
-                    self._text_used -= 1
+                self._text_used = healed_pair_start
                 while (
                     self._used > self._text_used
                     and self._chars[self._used - 1] == " "

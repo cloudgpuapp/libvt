@@ -631,6 +631,18 @@ def test_screen_blit_wide_clipping_hyperlinks_and_invariants() -> None:
     keep_left.blit(Screen(rows=1, cols=1), top=0, left=6, cols=1)
     assert keep_left[0].text == "X   "
 
+    blank_scr = Screen(rows=1, cols=2)
+    blank_snap = blank_scr.snapshot()
+    blank_region = blank_snap[0:1, 0:2]
+    for blank_src in (blank_scr, blank_snap, blank_region):
+        for dst_left, copy_cols in ((4, 1), (5, 1), (4, 2)):
+            split_dst = Screen(rows=1, cols=8)
+            split_dst.put_text(0, 0, "OK  界")
+            split_dst.blit(blank_src, top=0, left=dst_left, cols=copy_cols)
+            _assert_blit_cell_invariants(split_dst, allow_wrap=False)
+            assert split_dst[0].text == "OK  "
+            assert split_dst.snapshot().lines == ("OK  ",)
+
     with pytest.raises(TypeError, match="Snapshot, Screen, or RegionView"):
         dst3.blit("not-a-screen")  # type: ignore[arg-type]
 
