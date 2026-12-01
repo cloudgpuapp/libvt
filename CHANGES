@@ -1,10 +1,19 @@
 # Changelog
 
-## libvt 0.0.1a5 (Yet to be released)
+## libvt 0.0.1a6 (Yet to be released)
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+## libvt 0.0.1a5 (2026-11-30)
+
+`libvt` 0.0.1a5 adds rectangular grid blitting, display-column text writes, and
+standalone snapshots on {class}`~libvt.screen.Screen`
+({meth}`~libvt.screen.Screen.blit`, {meth}`~libvt.screen.Screen.put_text`, and
+{meth}`~libvt.screen.Screen.snapshot`), plus multi-pane `tmux` window layout
+parsing, scene compositing, and atomic capture batches in
+{mod}`libvt.contrib.tmux.window`.
 
 ### What's new
 
