@@ -2791,23 +2791,22 @@ def build_tmux_window_list_command(
 
 @dataclass(frozen=True, slots=True)
 class TmuxWindowCaptureResult:
-    """Decoded multi-pane ``tmux`` window capture and composited snapshot.
+    """Decoded ``tmux`` window capture of pane application screens.
 
     Attributes
     ----------
     snapshot : Snapshot
-        Composited window :class:`~libvt.terminal.Snapshot` including pane
-        contents, borders, ``pane-border-status``, and active-pane cursor.
+        Composited application-screen :class:`~libvt.terminal.Snapshot`,
+        excluding copy-mode overlays (use :func:`~libvt.aio.open_pty` for client
+        views) and inheriting ``capture-pane`` erased-bg and emoji-width limits.
     panes : collections.abc.Mapping[str, TmuxCaptureResult]
-        Read-only mapping from ``pane_id`` (e.g. ``"%0"``) to each pane's
-        individual :class:`TmuxCaptureResult`.
+        Read-only ``pane_id`` to :class:`TmuxCaptureResult` mapping.
     layout : TmuxWindowLayout
         Window geometry and border options used during compositing.
     zoomed : bool
-        ``True`` when the window was captured in zoomed state.
+        ``True`` when captured zoomed.
     layout_stable : bool
-        ``True`` when post-capture window dimensions, zoom flag, and layout
-        matched :attr:`layout`.
+        ``True`` when post-capture size, zoom, active pane, and layout matched.
     """
 
     snapshot: Snapshot
